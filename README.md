@@ -5,7 +5,7 @@ DIEHARDave's add-ons, as one plugin for three printer systems:
 
 - **Kiln OS** (FlashForge AD5X), as a Kiln plugin
 - **Zmod** (FlashForge AD5X, Creator 5), as a Zmod plugin
-- **FLSUN T1 Pro** with [FLSUN_moonraker](https://github.com/DIEHARDave/FLSUN_moonraker), through [FLSUN_Updater](https://github.com/DIEHARDave/FLSUN_Updater)
+- **FLSUN T1 Pro** with [FLSUN_moonraker](https://github.com/DIEHARDave/deltakit-moonraker), through [FLSUN_Updater](https://github.com/DIEHARDave/deltakit-updater)
 
 pushraker sends a notification when a print starts, pauses, resumes,
 completes or is cancelled, at progress steps and the first layer, and on
@@ -210,10 +210,10 @@ server is in the read-only image).
 
 ### FLSUN T1 Pro
 
-Needs [FLSUN_moonraker](https://github.com/DIEHARDave/FLSUN_moonraker):
+Needs [FLSUN_moonraker](https://github.com/DIEHARDave/deltakit-moonraker):
 pushraker needs Python 3.9 or newer, and FLSun's own Moonraker runs on 3.7.
 
-Through [FLSUN_Updater](https://github.com/DIEHARDave/FLSUN_Updater): set
+Through [FLSUN_Updater](https://github.com/DIEHARDave/deltakit-updater): set
 `diehard-pushraker: yes` in `flsun_plugins.cfg`. By hand, as `pi` (the
 default password is `1`):
 
@@ -250,8 +250,8 @@ is on. Fluidd has no custom sidebar links yet.
 - **Moonraker:** Kiln loads the components in `moonraker/components` and
   the plugin's `moonraker.conf` (`[pushraker]`, `[pushraker_cards]`,
   `[pushraker_updates]`, the update entry).
-- **Klipper:** pushraker's macros, plus `[pushraker_hooks]`
-  (`extras/pushraker_hooks.py`), which makes Kiln's `PRINT_END` and
+- **Klipper:** pushraker's macros, plus `[diehard_pushraker_hooks]`
+  (`extras/diehard_pushraker_hooks.py`), which makes Kiln's `PRINT_END` and
   `CANCEL_PRINT` run `_PRINT_END_NTFY` / `_CANCEL_PRINT_NTFY` first. The
   print-end and cancel snapshots are then taken before the toolhead parks.
   Kiln's files are not touched.
@@ -273,7 +273,7 @@ is on. Fluidd has no custom sidebar links yet.
   - Zmod's `END_PRINT` starts with `_NOTIFY TYPE=end`, an empty hook that
     Zmod's notify plugin fills. This plugin fills it with pushraker's
     print-end hook instead (so it can't run next to notify).
-  - Zmod's `CANCEL_PRINT` has no such hook: `[pushraker_hooks]` (linked
+  - Zmod's `CANCEL_PRINT` has no such hook: `[diehard_pushraker_hooks]` (linked
     into Klipper's extras) runs pushraker's cancel hook at its start, once
     per cancel (Zmod passes a cancel to the native screen, which sends it
     back).
@@ -295,8 +295,8 @@ is on. Fluidd has no custom sidebar links yet.
   (included from `moonraker.conf`) holds `[pushraker_cards]`,
   `[pushraker_updates]` and the update entry.
 - **Klipper:** pushraker's macros in `pushraker.cfg`, included from
-  `printer.cfg`. `PRINT_END` in [FLSUN_Macros](https://github.com/DIEHARDave/FLSUN_Macros),
-  and `END_PRINT` and `CANCEL_PRINT` in [FLSUN_klipper](https://github.com/DIEHARDave/FLSUN_klipper),
+  `printer.cfg`. `PRINT_END` in [FLSUN_Macros](https://github.com/DIEHARDave/deltakit-macros),
+  and `END_PRINT` and `CANCEL_PRINT` in [FLSUN_klipper](https://github.com/DIEHARDave/deltakit-klipper),
   call pushraker's hooks before the nozzle parks.
 - **nginx:** `/notifications/` and `/pushraker-updates/` in Mainsail's
   (port 80) and Fluidd's (port 81) sites.
@@ -322,6 +322,14 @@ Uninstalling keeps both, so a reinstall picks them up again.
 Fluidd or Mainsail, Software Updates: **diehard-pushraker**. Kiln OS:
 `RESTART` Klipper after an update. Zmod: reboot. FLSUN T1: the service
 syncs by itself.
+
+**Zmod, updating from before v0.6.0:** the Klipper module was renamed
+from `pushraker_hooks` to `diehard_pushraker_hooks`, and Zmod links it
+into Klipper only when the plugin is turned on. Before you reboot, run
+`DISABLE_PLUGIN name=diehard-pushraker`, then
+`ENABLE_PLUGIN name=diehard-pushraker`. Without that, Klipper stops at
+startup with `Section 'diehard_pushraker_hooks' is not a valid config
+section`; the same two commands fix it.
 
 ## Moving from the old plugins
 

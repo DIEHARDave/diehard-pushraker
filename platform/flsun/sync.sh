@@ -33,7 +33,7 @@ as_user() { runuser -u "$USER_NAME" -- "$@"; }
 [ "$(id -u)" -eq 0 ] || die "run as root (install.sh does this for you)"
 [ -x "$PY" ] || die "Moonraker's Python not found at $PY"
 "$PY" -c 'import sys; sys.exit(sys.version_info < (3, 9))' \
-    || die "pushraker needs Python 3.9 or newer; FLSun's Moonraker has 3.7. Install FLSUN_moonraker first (https://github.com/DIEHARDave/FLSUN_moonraker)."
+    || die "pushraker needs Python 3.9 or newer; FLSun's Moonraker has 3.7. Install FLSUN_moonraker first (https://github.com/DIEHARDave/deltakit-moonraker)."
 
 # Moonraker's JSON API, read with the system Python.
 query() {
