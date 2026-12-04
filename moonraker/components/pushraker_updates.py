@@ -161,7 +161,8 @@ PUSH_READY_WAIT = 60.
 # The notice's name inside pushraker (a leading _: no template of its own)
 POWER_KEY = "_diehard_{}"
 APPRISE_CHANNELS = {"ntfys": "ntfy", "pover": "pushover", "gotifys": "gotify",
-                    "tgram": "telegram", "discordhook": "discord",
+                    "tgram": "telegram", "discordwh": "discord",
+                    "discordhook": "discord",
                     "discorddm": "discord", "json": "webhook",
                     "jsons": "webhook"}
 
@@ -995,7 +996,8 @@ class PushrakerUpdates:
                             if ("dm", user) not in b["targets"]:
                                 b["targets"].append(("dm", user))
                             b["allowed"].add(user)
-                    elif schema == "discordhook":
+                    # discordwh:// since pushraker 0.4, discordhook:// before
+                    elif schema in ("discordwh", "discordhook"):
                         hid = str(meta.get("host") or "")
                         tok = str(meta.get("fullpath") or
                                   meta.get("path") or "").strip("/")

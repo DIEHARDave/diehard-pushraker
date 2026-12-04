@@ -2237,7 +2237,7 @@
     function ownAddress() {
         if (!/^https?:$/.test(location.protocol) || !location.hostname) return '';
         if (profilePage) return profileUrl(hostname());
-        if (!viaMoonraker()) return location.protocol + '//' + location.host;
+        if (!viaMoonraker()) return location.protocol + '//' + hostname();
         return 'http://' + pageHost(webPages.length ? webPages[0].port : 0);
     }
     async function fillOptions() {

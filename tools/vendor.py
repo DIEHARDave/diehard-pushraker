@@ -59,8 +59,8 @@ PATCHES = [
     # its own): the buttons open the printer's web UI. The Fill in
     # choices are unchanged.
     ("pushraker/web/index.html",
-     "el('nt-printer-url').value = location.protocol + '//' + location.host;",
-     "el('nt-printer-url').value = location.protocol + '//' + location.hostname;"),
+     "if (!viaMoonraker()) return location.protocol + '//' + location.host;",
+     "if (!viaMoonraker()) return location.protocol + '//' + hostname();"),
     # The System section (software update notices) above Custom:
     # web/system.js, served at /pushraker-updates/ next to the update
     # confirm page.
@@ -69,12 +69,12 @@ PATCHES = [
     # moonraker.conf, and /run is emptied at every boot (the settings went
     # back to the defaults; the token, kept in the data folder, then
     # "was entered for another service"). A file left in the old place is
-    # copied over once.
+    # copied over once. Since 0.4 pushraker itself (compat.config_dir)
+    # avoids /run, but it still keeps the file next to moonraker.conf when
+    # that is anywhere in printer_data; this keeps it in the config root.
     ("pushraker/component.py",
-     '        config_dir = os.path.dirname(app_args.get("config_file") or "") \\\n'
-     '            or os.path.join(data_path, "config")\n',
-     '        config_dir = os.path.dirname(app_args.get("config_file") or "") \\\n'
-     '            or os.path.join(data_path, "config")\n'
+     '        config_dir = compat.config_dir(app_args, data_path)\n',
+     '        config_dir = compat.config_dir(app_args, data_path)\n'
      '        # pushraker.conf goes in Moonraker\'s "config" root (what Mainsail\n'
      '        # and Fluidd show), which isn\'t always where moonraker.conf is:\n'
      '        # Kiln OS starts Moonraker with -c /run/moonraker/moonraker.conf,\n'

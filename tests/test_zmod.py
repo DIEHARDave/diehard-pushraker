@@ -350,7 +350,7 @@ _spec = importlib.util.spec_from_file_location(
 pushraker_updates = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(pushraker_updates)
 ap_hook, ap_dm = apprise.Apprise(), apprise.Apprise()
-ap_hook.add("discordhook://123456789012345678/tok-en?name=AD5X")
+ap_hook.add("discordwh://123456789012345678/tok-en?name=AD5X")
 ap_dm.add("discorddm://BOT.TOKEN@333333333333333333")
 
 
@@ -383,7 +383,7 @@ code = "\n".join([
     "try:",
     "    s.loader.exec_module(m); print(callable(m.load_component))",
     "except ModuleNotFoundError as e:",
-    "    print(e.name == 'moonraker' and 'pushraker' in sys.modules)",
+    "    print(e.name in ('moonraker', 'jinja2') and 'pushraker' in sys.modules)",
 ])
 r = subprocess.run([sys.executable, "-I", "-c", code,
                     os.path.join(HERE, "moonraker", "components", "pushraker.py")],
