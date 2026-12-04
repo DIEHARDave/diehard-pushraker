@@ -60,12 +60,12 @@ check(not re.search(r"^\[gcode_macro (PRINT_END|CANCEL_PRINT)\]", cfg_text,
                     re.M), "plugin.cfg doesn't redefine Kiln's macros")
 cp = configparser.RawConfigParser(strict=False)
 cp.read_string(cfg_text.replace("[include ", "[x_include "))
-check(cp.has_section("diehard_pushraker_hooks"), "plugin.cfg has [diehard_pushraker_hooks]")
+check(cp.has_section("pushraker_hooks"), "plugin.cfg has [pushraker_hooks]")
 
 
-# extras/diehard_pushraker_hooks.py against a stand-in Klipper
+# extras/pushraker_hooks.py against a stand-in Klipper
 sys.path.insert(0, os.path.join(HERE, "extras"))
-import diehard_pushraker_hooks  # noqa: E402
+import pushraker_hooks  # noqa: E402
 
 
 class FakeConfigError(Exception):
@@ -138,8 +138,8 @@ def setup(fail=(), macros=("_PRINT_END_NTFY", "_CANCEL_PRINT_NTFY")):
         gc.register_command(cmd, lambda g, c=cmd: log.append(c),
                             desc=cmd.lower())
     pr = FakePrinter(gc, macros)
-    obj = diehard_pushraker_hooks.load_config(
-        FakeConfig(pr, cp.get("diehard_pushraker_hooks", "wrap")))
+    obj = pushraker_hooks.load_config(
+        FakeConfig(pr, cp.get("pushraker_hooks", "wrap")))
     pr.events["klippy:ready"]()
     return obj, gc, log
 
@@ -166,7 +166,7 @@ gc.handlers["PRINT_END"](FakeGCmd("PRINT_END"))
 check(log == ["PRINT_END"], "unwrapped command still works")
 
 try:
-    diehard_pushraker_hooks.load_config(FakeConfig(FakePrinter(None, ()), "BAD"))
+    pushraker_hooks.load_config(FakeConfig(FakePrinter(None, ()), "BAD"))
     check(False, "bad wrap option rejected")
 except FakeConfigError:
     check(True, "bad wrap option rejected")

@@ -9,7 +9,7 @@
 # its hook macro, then the original command. A hook never stops the
 # original from running (print end switches the heaters off).
 #
-# [diehard_pushraker_hooks]
+# [pushraker_hooks]
 # wrap: PRINT_END=_PRINT_END_NTFY, CANCEL_PRINT=_CANCEL_PRINT_NTFY
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
@@ -30,7 +30,7 @@ class PushrakerHooks:
             cmd, sep, hook = item.partition("=")
             if not sep or not cmd.strip() or not hook.strip():
                 raise config.error(
-                    "[diehard_pushraker_hooks] wrap: expected COMMAND=HOOK, got '%s'"
+                    "[pushraker_hooks] wrap: expected COMMAND=HOOK, got '%s'"
                     % (item,))
             self.wrap.append((cmd.strip().upper(), hook.strip().upper()))
         self.wrapped = []
@@ -40,18 +40,18 @@ class PushrakerHooks:
         gcode = self.printer.lookup_object("gcode")
         for cmd, hook in self.wrap:
             if self.printer.lookup_object("gcode_macro " + hook, None) is None:
-                logging.warning("diehard_pushraker_hooks: no %s macro; %s left as is",
+                logging.warning("pushraker_hooks: no %s macro; %s left as is",
                                 hook, cmd)
                 continue
             desc = gcode.gcode_help.get(cmd)
             old = gcode.register_command(cmd, None)
             if old is None:
-                logging.warning("diehard_pushraker_hooks: no %s command to wrap", cmd)
+                logging.warning("pushraker_hooks: no %s command to wrap", cmd)
                 continue
             gcode.register_command(cmd, self._make(gcode, cmd, hook, old),
                                    desc=desc)
             self.wrapped.append(cmd)
-        logging.info("diehard_pushraker_hooks: wrapped %s",
+        logging.info("pushraker_hooks: wrapped %s",
                      ", ".join(self.wrapped) or "nothing")
 
     def _make(self, gcode, cmd, hook, old):
@@ -60,7 +60,7 @@ class PushrakerHooks:
                 gcode.run_script_from_command(hook)
             except Exception as e:
                 # "never fails": the print end must still run
-                logging.exception("diehard_pushraker_hooks: %s before %s", hook, cmd)
+                logging.exception("pushraker_hooks: %s before %s", hook, cmd)
                 gcmd.respond_info("pushraker: %s failed (%s); %s continues"
                                   % (hook, e, cmd))
             old(gcmd)

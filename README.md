@@ -250,8 +250,8 @@ is on. Fluidd has no custom sidebar links yet.
 - **Moonraker:** Kiln loads the components in `moonraker/components` and
   the plugin's `moonraker.conf` (`[pushraker]`, `[pushraker_cards]`,
   `[pushraker_updates]`, the update entry).
-- **Klipper:** pushraker's macros, plus `[diehard_pushraker_hooks]`
-  (`extras/diehard_pushraker_hooks.py`), which makes Kiln's `PRINT_END` and
+- **Klipper:** pushraker's macros, plus `[pushraker_hooks]`
+  (`extras/pushraker_hooks.py`), which makes Kiln's `PRINT_END` and
   `CANCEL_PRINT` run `_PRINT_END_NTFY` / `_CANCEL_PRINT_NTFY` first. The
   print-end and cancel snapshots are then taken before the toolhead parks.
   Kiln's files are not touched.
@@ -273,7 +273,7 @@ is on. Fluidd has no custom sidebar links yet.
   - Zmod's `END_PRINT` starts with `_NOTIFY TYPE=end`, an empty hook that
     Zmod's notify plugin fills. This plugin fills it with pushraker's
     print-end hook instead (so it can't run next to notify).
-  - Zmod's `CANCEL_PRINT` has no such hook: `[diehard_pushraker_hooks]` (linked
+  - Zmod's `CANCEL_PRINT` has no such hook: `[pushraker_hooks]` (linked
     into Klipper's extras) runs pushraker's cancel hook at its start, once
     per cancel (Zmod passes a cancel to the native screen, which sends it
     back).
@@ -322,14 +322,6 @@ Uninstalling keeps both, so a reinstall picks them up again.
 Fluidd or Mainsail, Software Updates: **diehard-pushraker**. Kiln OS:
 `RESTART` Klipper after an update. Zmod: reboot. FLSUN T1: the service
 syncs by itself.
-
-**Zmod, updating from before v0.6.0:** the Klipper module was renamed
-from `pushraker_hooks` to `diehard_pushraker_hooks`, and Zmod links it
-into Klipper only when the plugin is turned on. Before you reboot, run
-`DISABLE_PLUGIN name=diehard-pushraker`, then
-`ENABLE_PLUGIN name=diehard-pushraker`. Without that, Klipper stops at
-startup with `Section 'diehard_pushraker_hooks' is not a valid config
-section`; the same two commands fix it.
 
 ## Moving from the old plugins
 

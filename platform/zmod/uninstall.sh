@@ -23,15 +23,11 @@ if [ ! -f /ZMOD ] && [ -z "${ZMOD_PUSHRAKER_CHROOT:-}" ]; then
         /usr/data/zmod/klipper/klippy/extras \
         ${KLIPPER_DIR:+"$KLIPPER_DIR/klippy/extras"}
     do
-        # pushraker_hooks.py: the module's name before v0.6.0
-        for TARGET in "$EXTRAS_DIR/diehard_pushraker_hooks.py" \
-                      "$EXTRAS_DIR/pushraker_hooks.py"
-        do
-            [ -L "$TARGET" ] || continue
-            case "$(readlink "$TARGET")" in
-                "$PLUGIN_DIR"/*|*/plugins/$NAME/*) rm -f "$TARGET" ;;
-            esac
-        done
+        TARGET="$EXTRAS_DIR/pushraker_hooks.py"
+        [ -L "$TARGET" ] || continue
+        case "$(readlink "$TARGET")" in
+            "$PLUGIN_DIR"/*|*/plugins/$NAME/*) rm -f "$TARGET" ;;
+        esac
     done
     if [ -n "${MOD:-}" ] && [ -d "$MOD" ]; then
         unset LD_LIBRARY_PATH LD_PRELOAD

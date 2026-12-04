@@ -3,7 +3,7 @@
 # name=diehard-pushraker through the plugin's install.sh (and, rerun by
 # hand, to repair the links after a Zmod update).
 #
-# On the host (Klipper):   links extras/diehard_pushraker_hooks.py into Klipper's
+# On the host (Klipper):   links extras/pushraker_hooks.py into Klipper's
 #                          extras.
 # In Zmod's chroot (Moonraker): links moonraker/components/pushraker.py,
 #                          pushraker_cards.py and pushraker_updates.py into
@@ -26,7 +26,7 @@ CONFIG_DIR=$(CDPATH= cd -- "$PLUGIN_DIR/../../.." && pwd -P)
 
 # ---- host: Klipper ---------------------------------------------------------
 if [ ! -f /ZMOD ] && [ -z "${ZMOD_PUSHRAKER_CHROOT:-}" ]; then
-    MODULE=diehard_pushraker_hooks.py
+    MODULE=pushraker_hooks.py
     SOURCE="$PLUGIN_DIR/extras/$MODULE"
     linked=0
     # The AD5X can have both the native Klipper and Zmod's Klipper 13: link
@@ -37,14 +37,6 @@ if [ ! -f /ZMOD ] && [ -z "${ZMOD_PUSHRAKER_CHROOT:-}" ]; then
         ${KLIPPER_DIR:+"$KLIPPER_DIR/klippy/extras"}
     do
         [ -d "$EXTRAS_DIR" ] || continue
-        # Before v0.6.0 the module was pushraker_hooks.py: drop that link
-        # (only ours: it points into this plugin)
-        OLD="$EXTRAS_DIR/pushraker_hooks.py"
-        if [ -L "$OLD" ]; then
-            case "$(readlink "$OLD")" in
-                "$PLUGIN_DIR"/*|*/plugins/$NAME/*) rm -f "$OLD" ;;
-            esac
-        fi
         TARGET="$EXTRAS_DIR/$MODULE"
         if [ -L "$TARGET" ] && [ ! -e "$TARGET" ]; then
             rm "$TARGET"

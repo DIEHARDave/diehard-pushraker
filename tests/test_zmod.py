@@ -7,7 +7,7 @@ pip install apprise requests jinja2 pillow
 - diehard-pushraker.cfg includes the vendored macro file; _NOTIFY TYPE=end
   runs the print-end hook; _PUSHRAKER_CANCEL fires once per cancel
   (rendered with Jinja2, as Klipper does)
-- klipper/diehard_pushraker_hooks.py wraps CANCEL_PRINT (stand-in Klipper)
+- klipper/pushraker_hooks.py wraps CANCEL_PRINT (stand-in Klipper)
 - moonraker/pushraker.py finds the package; the Discord cards on
   pushraker's real discord._payload
 - the settings page fix from tools/vendor.py is in place
@@ -55,7 +55,7 @@ check(not re.search(r"^\[gcode_macro (END_PRINT|CANCEL_PRINT)\]", cfg_text,
 
 cp = configparser.RawConfigParser(strict=False)
 cp.read_string(cfg_text.replace("[include ", "[x_include "))
-check(cp.has_section("diehard_pushraker_hooks"), "has [diehard_pushraker_hooks]")
+check(cp.has_section("pushraker_hooks"), "has [pushraker_hooks]")
 
 # The macros, rendered the way Klipper does (Jinja2)
 import jinja2  # noqa: E402
@@ -101,9 +101,9 @@ check(render("_PUSHRAKER_CANCEL", printer=printer("printing"))
       == ["_CANCEL_PRINT_NTFY"], "cancel hook without Zmod's _CANCEL_PRINT")
 
 
-# klipper/diehard_pushraker_hooks.py against a stand-in Klipper
+# klipper/pushraker_hooks.py against a stand-in Klipper
 sys.path.insert(0, os.path.join(HERE, "extras"))
-import diehard_pushraker_hooks  # noqa: E402
+import pushraker_hooks  # noqa: E402
 
 
 class FakeConfigError(Exception):
@@ -176,8 +176,8 @@ def setup(fail=(), macros=("_PUSHRAKER_CANCEL",)):
         gc.register_command(cmd, lambda g, c=cmd: log.append(c),
                             desc=cmd.lower())
     pr = FakePrinter(gc, macros)
-    obj = diehard_pushraker_hooks.load_config(
-        FakeConfig(pr, cp.get("diehard_pushraker_hooks", "wrap")))
+    obj = pushraker_hooks.load_config(
+        FakeConfig(pr, cp.get("pushraker_hooks", "wrap")))
     pr.events["klippy:ready"]()
     return obj, gc, log
 
@@ -203,7 +203,7 @@ gc.handlers["CANCEL_PRINT"](FakeGCmd("CANCEL_PRINT"))
 check(log == ["CANCEL_PRINT"], "unwrapped command still works")
 
 try:
-    diehard_pushraker_hooks.load_config(FakeConfig(FakePrinter(None, ()), "BAD"))
+    pushraker_hooks.load_config(FakeConfig(FakePrinter(None, ()), "BAD"))
     check(False, "bad wrap option rejected")
 except FakeConfigError:
     check(True, "bad wrap option rejected")
@@ -416,7 +416,7 @@ with open(os.path.join(HERE, "platform", "zmod", "install.sh"), encoding="utf-8"
     inst = f.read()
 with open(os.path.join(HERE, "platform", "zmod", "uninstall.sh"), encoding="utf-8") as f:
     uninst = f.read()
-for s in ("diehard_pushraker_hooks.py", "for COMP in pushraker pushraker_cards pushraker_updates",
+for s in ("pushraker_hooks.py", "for COMP in pushraker pushraker_cards pushraker_updates",
           "moonraker", "web.sh"):
     check(s in inst and s in uninst, f"install/uninstall both handle {s}")
 
