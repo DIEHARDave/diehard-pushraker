@@ -324,12 +324,13 @@ check("self.rows = rows" in comp_src and
 import shutil  # noqa: E402
 import tempfile  # noqa: E402
 
-_m = re.search(r"\n( +config_dir = os\.path\.dirname\(app_args.*?"
+_m = re.search(r"\n( +config_dir = compat\.config_dir\(app_args.*?"
                r"\n +config_dir = root\n)", comp_src, re.S)
 check(_m is not None, "pushraker.conf location: config root block found")
 if _m:
     import textwrap  # noqa: E402
     from pushraker import settings as _cfgmod  # noqa: E402
+    from pushraker import compat as _compat  # noqa: E402
     _block = textwrap.dedent(_m.group(1))
 
     class _FM:
@@ -349,7 +350,7 @@ if _m:
             raise KeyError(name)
 
     def _where(run_dir, root, data):
-        ns = {"os": os, "shutil": shutil, "cfgmod": _cfgmod,
+        ns = {"os": os, "shutil": shutil, "cfgmod": _cfgmod, "compat": _compat,
               "data_path": data,
               "app_args": {"config_file":
                            os.path.join(run_dir, "moonraker.conf")},
@@ -362,25 +363,31 @@ if _m:
         _run = os.path.join(_tmp, "run")
         _data = os.path.join(_tmp, "printer_data")
         _cfg = os.path.join(_data, "config")
+        # moonraker.conf in a folder of printer_data other than the
+        # config root: pushraker itself would keep pushraker.conf there
+        _old = os.path.join(_data, "moonraker")
         os.makedirs(_run)
         os.makedirs(_cfg)
-        with open(os.path.join(_run, "pushraker.conf"), "w") as f:
-            f.write("[pushraker]\nprovider: discord\n")
+        os.makedirs(_old)
         check(_where(_run, _cfg, _data) == _cfg,
               "Kiln: pushraker.conf in the config root, not /run/moonraker")
+        with open(os.path.join(_old, "pushraker.conf"), "w") as f:
+            f.write("[pushraker]\nprovider: discord\n")
+        check(_where(_old, _cfg, _data) == _cfg,
+              "moonraker.conf beside the config root: config root")
         with open(os.path.join(_cfg, "pushraker.conf")) as f:
             check("discord" in f.read(),
-                  "a pushraker.conf left in /run/moonraker is copied over")
-        with open(os.path.join(_run, "pushraker.conf"), "w") as f:
+                  "a pushraker.conf left beside moonraker.conf is copied over")
+        with open(os.path.join(_old, "pushraker.conf"), "w") as f:
             f.write("[pushraker]\nprovider: ntfy\n")
-        _where(_run, _cfg, _data)
+        _where(_old, _cfg, _data)
         with open(os.path.join(_cfg, "pushraker.conf")) as f:
             check("discord" in f.read(),
                   "one in the config root is never overwritten")
         check(_where(_cfg, _cfg, _data) == _cfg,
               "Zmod/T1 (moonraker.conf in the config root): unchanged")
-        check(_where(_run, "", _data) == _run,
-              "no file_manager config root: next to moonraker.conf")
+        check(_where(_run, "", _data) == os.path.join(_data, "config"),
+              "no file_manager config root: pushraker's own choice")
     finally:
         shutil.rmtree(_tmp, ignore_errors=True)
 
@@ -392,7 +399,7 @@ _spec = importlib.util.spec_from_file_location(
 pushraker_updates = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(pushraker_updates)
 ap_hook, ap_dm = apprise.Apprise(), apprise.Apprise()
-ap_hook.add("discordhook://123456789012345678/tok-en?name=AD5X-2")
+ap_hook.add("discordwh://123456789012345678/tok-en?name=AD5X-2")
 ap_dm.add("discorddm://BOT.TOKEN@333333333333333333")
 
 
@@ -426,8 +433,9 @@ check("el('nt-fc-loaded') ?" in page, "settings page filament-change fix")
 check("/server/pushraker_addons/info" in page, "settings page: add-on version line")
 check("'Push notifications' + (n ? ' - ' + n : '')" in page,
       "settings page: printer name in the page header")
-check("value = location.protocol + '//' + location.hostname;" in page and
-      "value = location.protocol + '//' + location.host;" not in page,
+check("return location.protocol + '//' + hostname();" in page and
+      "if (!viaMoonraker()) return location.protocol + '//' + location.host;"
+      not in page,
       "settings page: first-setup printer URL without the port")
 check('<script src="/pushraker-updates/system.js"></script>' in page and
       os.path.isfile(os.path.join(HERE, "web", "system.js")),
