@@ -234,6 +234,7 @@ TITLES = {
     "driver_hot": "🌡️ {name} driver running hot",
     "bed_cooled": "🛏️ {name} bed cooled to {limit} °C",
     "filament_loaded": "🧵 {name} filament loaded",
+    "filament_loaded_unknown": "🧵 {name} unknown spool loaded",
     "filament_unloaded": "🧵 {name} filament unloaded",
     "filament_short": "🧵 {name} not enough filament",
     "filament_close": "🧵 {name} filament may be insufficient",
@@ -6062,6 +6063,10 @@ class PushNotifications:
         if self._exist_seen[ch] == now:
             return      # already reported (e.g. the same change twice)
         self._exist_seen[ch] = now
+        if self._has_feeder(ch):
+            # The sensor is at the feeder's inlet: its feeder says when
+            # the filament is loaded into the extruder, or unloaded
+            return
         await self._report_filament_change(ch, now)
 
     def _track_feed(self, obj: str, values: Dict[str, Any]) -> None:
@@ -6077,11 +6082,21 @@ class PushNotifications:
             if was is None or was == state:
                 continue        # the first look only learns the state
             logging.info("[pushraker] %s %s: %s -> %s", obj, key, was, state)
-            if state == "unload_finish":
+            # Loaded is fed into the extruder: load_finish. Filament going
+            # into or coming back out of the feeder (preload_*, wait_insert)
+            # is neither loaded nor unloaded. An unload ends in
+            # unload_finish, or, with the filament pulled out before the
+            # feeder gets there, goes straight on to wait_insert
+            if state == "unload_finish" or (
+                    state == "wait_insert" and was.startswith("unload_")
+                    and was != "unload_finish"):
                 self._spawn(self._feed_change(ch, False))
-            elif state.endswith("_finish") and "load" in state and \
-                    not state.startswith("unload"):
+            elif state == "load_finish":
                 self._spawn(self._feed_change(ch, True))
+
+    def _has_feeder(self, ch: int) -> bool:
+        return any(self._ext_index(key) == ch
+                   for _obj, key in self._feed_state)
 
     async def _feed_change(self, ch: int, now: bool) -> None:
         # The printer's filament info arrives shortly after
@@ -6106,11 +6121,17 @@ class PushNotifications:
         spool = await self._spool(sid) if now and self._spoolman_active() \
             else None
         remaining = self._remaining(spool)
+        # Unloaded: what it had. Loaded: never the last filament's name
         name = self._spool_name(spool) or self._printer_filament(ptc, ch) \
-            or self._exist_names.get(ch, "")
-        if name:
+            or ("" if now else self._exist_names.get(ch, ""))
+        if now and name:
             self._exist_names[ch] = name
-        title = self._title("filament_loaded" if now else "filament_unloaded")
+        elif not now:
+            self._exist_names.pop(ch, None)
+        # Loaded with nothing known about it (e.g. its tag wasn't read)
+        title = self._title(
+            "filament_unloaded" if not now else
+            "filament_loaded" if name else "filament_loaded_unknown")
         full = self._full_weight(spool)
         left = ""
         if remaining is not None and remaining > 0:
@@ -7422,15 +7443,23 @@ class PushNotifications:
     async def _check_low(
         self, ptc: Dict[str, Any], ch: int, sid: int,
         spool: Optional[Dict[str, Any]], remaining: float,
-        needs: Dict[int, float]
+        needs: Dict[int, float], at_start: bool = False
     ) -> Optional[Dict[str, Any]]:
         """The spool if it just went below the running-low threshold (sent
-        together with the others from the same check, see _low_alert)."""
+        together with the others from the same check, see _low_alert). At
+        the start of a print job, also a spool that was reported before:
+        it may not have been in the printer, or printed with, for weeks."""
         if remaining <= 0:
             return None         # amount unknown
         sent = self._low_load()
         thr = self._low_threshold(self._full_weight(spool))
         key = str(sid)
+        if at_start and thr and remaining <= thr:
+            self._low_mark(sid)
+            if "filament_low" not in self.rows:
+                return None
+            return await self._issue(ptc, ch, sid, spool, remaining,
+                                     needs.get(ch) or 0., needs)
         if key in sent and (not thr or remaining > thr):
             # Refilled, re-weighed or replaced: may alert again later
             del sent[key]
@@ -7772,16 +7801,19 @@ class PushNotifications:
                 # Unknown amounts are only reported at print start
                 track[ch]["reported"] = RANK.get(it["status"], 0)
                 issues.append(it)
+        warned: Set[int] = set()
         if issues and check_start and "filament_short" in self.rows:
             # One warning at print start: a spool that is not enough (or
             # only just) is not also reported as running low
             for it in issues:
                 self._low_mark(it["sid"])
+                warned.add(it["sid"])
             await self._short_alert(filename, issues)
         await self._low_alert([
             await self._check_low(ptc, ch, track[ch]["sid"], spool,
-                                  remaining, need)
-            for ch, (spool, remaining) in spools.items()])
+                                  remaining, need, at_start=check_start)
+            for ch, (spool, remaining) in spools.items()
+            if track[ch]["sid"] not in warned])
         if not track:
             return
         logging.info("[pushraker] filament: watching %s", ", ".join(

@@ -30,6 +30,7 @@ import contextlib
 import mimetypes
 import os
 import time
+from typing import IO, Any
 
 from .. import exception
 from ..common import ContentLocation
@@ -184,7 +185,9 @@ class AttachBase(URLBase):
             )
             is None
         ):
-            err = f"An invalid mime-type ({mimetype}) was specified."
+            # The type may come from someone else (such as an email's
+            # sender), so it is quoted to keep it on one readable line
+            err = f"An invalid mime-type ({mimetype!r}) was specified."
             self.logger.warning(err)
             raise AppriseImproperlyConfigured(err)
 
@@ -368,9 +371,16 @@ class AttachBase(URLBase):
             "download() is implimented by the child class."
         )
 
-    def open(self, mode="rb"):
+    def open(self, mode: str = "rb") -> IO[Any]:
         """Return our file pointer and track it (we'll auto close later)"""
-        pointer = open(self.path, mode=mode)  # noqa: SIM115
+        # Read the path once, since each read may retrieve the content again
+        path = self.path
+        if not path:
+            # The content could not be retrieved, so there is nothing to
+            # open.  This is an OSError, which callers already handle.
+            raise exception.AppriseFileNotFound("Attachment Missing")
+
+        pointer = open(path, mode=mode)  # noqa: SIM115
         self.__pointers.add(pointer)
         return pointer
 

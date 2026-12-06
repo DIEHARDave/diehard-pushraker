@@ -1,11 +1,11 @@
-pushraker-0.4.2.dist-info/INSTALLER,sha256=zuuue4knoyJ-UwPPXg8fezS7VCrXJQrAP7zeNuwvFQg,4
-pushraker-0.4.2.dist-info/METADATA,sha256=2Ws50Ar4QzQ1WaLQ_RRd6sExxH7xXNLyXOlB1Mjo84w,11736
-pushraker-0.4.2.dist-info/RECORD,,
-pushraker-0.4.2.dist-info/REQUESTED,sha256=47DEQpj8HBSa-_TImW-5JCeuQeRkm5NMpJWZG3hSuFU,0
-pushraker-0.4.2.dist-info/WHEEL,sha256=mOdXR9C3wMVov7cSY8PY-XCzo3SmmWCHvGQr5csJoao,91
-pushraker-0.4.2.dist-info/licenses/LICENSE,sha256=OXLcl0T2SZ8Pmy2_dmlvKuetivmyPd5m1q-Gyd-zaYY,35149
-pushraker-0.4.2.dist-info/top_level.txt,sha256=fscrjWibYf9xECHe72Ro-7ruj9tz6CjIiQ7k2Z6prJE,10
-pushraker/__init__.py,sha256=a4_yPULLoPOtpigyn5O7BExr5aF5dRikzNiKu-aSYIk,254
+pushraker-0.4.3.dist-info/INSTALLER,sha256=zuuue4knoyJ-UwPPXg8fezS7VCrXJQrAP7zeNuwvFQg,4
+pushraker-0.4.3.dist-info/METADATA,sha256=PkpqKZBOUAI0TOQ7JyZKXj8pprdDqbp-qpysO3Sxax8,13850
+pushraker-0.4.3.dist-info/RECORD,,
+pushraker-0.4.3.dist-info/REQUESTED,sha256=47DEQpj8HBSa-_TImW-5JCeuQeRkm5NMpJWZG3hSuFU,0
+pushraker-0.4.3.dist-info/WHEEL,sha256=mOdXR9C3wMVov7cSY8PY-XCzo3SmmWCHvGQr5csJoao,91
+pushraker-0.4.3.dist-info/licenses/LICENSE,sha256=OXLcl0T2SZ8Pmy2_dmlvKuetivmyPd5m1q-Gyd-zaYY,35149
+pushraker-0.4.3.dist-info/top_level.txt,sha256=fscrjWibYf9xECHe72Ro-7ruj9tz6CjIiQ7k2Z6prJE,10
+pushraker/__init__.py,sha256=5G-HsGJIKOfminS7cxq7Gji2YFbecqu6XXT0B9tUx8k,254
 pushraker/__main__.py,sha256=7tLKfjYe048rmC86Rhr3lOmMdo_JR7MWdjvlZXfrCEY,16973
 pushraker/__pycache__/__init__.cpython-313.pyc,,
 pushraker/__pycache__/__main__.cpython-313.pyc,,
@@ -26,7 +26,7 @@ pushraker/__pycache__/thumbs.cpython-313.pyc,,
 pushraker/__pycache__/values.cpython-313.pyc,,
 pushraker/__pycache__/values_map.cpython-313.pyc,,
 pushraker/compat.py,sha256=fgQFchSimLQjRAv0Myuf0NNVcEBlZ0DAQJSZIfxTie8,6718
-pushraker/component.py,sha256=e3LXko-oiOyC8qYYlwUqnbUtCb90PCflgt_8AE78PgM,403921
+pushraker/component.py,sha256=hZqea-lb0mpzu3ZwirIyWAp75zkSEnz-BjDdmmf_Jlw,405632
 pushraker/defaults.py,sha256=2j0RHgdsdADNyDmakNqtNLqw_HkJtCkNkpmMFWiq9CQ,901
 pushraker/discord.py,sha256=EfeGJQZN7dAocauojVZsyMDQjCD3AhVUCT7m32f6Aas,10119
 pushraker/discover.py,sha256=CanrnE39xm2J0V3iywQgIUuDbD7rvpXxzrmLm7PMp9k,9233
@@ -63,7 +63,7 @@ pushraker/templates/driver_hot.title.j2,sha256=cq46tNNYo-g6mZPgs24vMx4UFOSkZMrAk
 pushraker/templates/error.j2,sha256=Iad4fWcCNGe2VkVVHt84ZHqyUSBCR61WFNEUayb8634,201
 pushraker/templates/error.title.j2,sha256=-OOxySQgr_ppU2mG8hq-Q5vVHv6v3-XhYtfrZueP6Pg,50
 pushraker/templates/filament_change.j2,sha256=pXUVTIhnXfQRb7vkj0ws1Bp5kiNXe1RfYJWTBpOF9sA,293
-pushraker/templates/filament_change.title.j2,sha256=3ky1sFZtVMVMV2zF5T2L7pwLaFEQ1kRkepsMHGvzGnE,90
+pushraker/templates/filament_change.title.j2,sha256=pfKKFZX_qosQX2xZChnOuDzTC5j6r1O2KkRJleYa1hE,153
 pushraker/templates/filament_low.j2,sha256=R16pYb5Z43myf_9G0VNahPweB27kawCY51UGQW01rFQ,1383
 pushraker/templates/filament_low.title.j2,sha256=tydeXgdjpY7nV7ubv9GmlWYBsLO3MDRTgq5K1-h0DpM,203
 pushraker/templates/filament_short.j2,sha256=KxLc4oasgmUWuNdBDjzqTwG7mIdemKG_zYWBGMdZBXc,2233
