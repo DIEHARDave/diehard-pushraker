@@ -9,7 +9,8 @@
 #                          pushraker_cards.py and pushraker_updates.py into
 #                          Moonraker's components, includes
 #                          diehard-pushraker.moonraker.conf, compiles
-#                          the package, starts the settings page on port 82.
+#                          the package, starts the settings page on port 82,
+#                          links the HelixScreen part (helixscreen/link.sh).
 # Then asks Zmod for a reboot, so Klipper and Moonraker load it all.
 
 [ -f /opt/config/mod/.shell/0.sh ] && . /opt/config/mod/.shell/0.sh
@@ -122,6 +123,10 @@ if grep -q "plugins/notify/" "$FILE" 2>/dev/null; then
 fi
 
 PUSHRAKER_WEB_CHROOT=1 /bin/sh "$CHROOT_PLUGIN_DIR/platform/zmod/web.sh" start || true
+
+# The screen part (Notifications), where HelixScreen is installed
+/bin/sh "$CHROOT_PLUGIN_DIR/helixscreen/link.sh" "$CONFIG_DIR" ||
+    echo "$NAME: the HelixScreen part was not linked (notifications work without it)" >&2
 
 echo "$NAME installed; settings page: http://<printer>:82/notifications/"
 echo "REBOOT" >/tmp/printer

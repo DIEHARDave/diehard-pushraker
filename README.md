@@ -243,6 +243,32 @@ is on. Fluidd has no custom sidebar links yet.
   <img src="docs/images/mainsail-sidebar.png" alt="Mainsail sidebar with the Push notifications link" width="220">
 </p>
 
+## On the printer screen (HelixScreen)
+
+Where [HelixScreen](https://github.com/prestonbrown/helixscreen) runs, the
+installer also links **Notifications**, a HelixScreen plugin
+(`helixscreen/pushraker`), into `config/helixscreen/plugins`. Turn it on
+in HelixScreen: **Settings > Plugins > Notifications**. Then add its home
+tile, or open it from that same settings entry.
+
+Three tabs, each a list; tap a row to pick from its options, and the
+choice is saved right away:
+
+- **Notifications**: each of pushraker's notifications off, or on with a
+  priority (min, low, default, high, max), and e-mail on or off when e-mail
+  is set up.
+- **Add-ons**: Printer on, Klipper restarted, Print interrupted and the AFC
+  notices; what pushraker prints in the Klipper console; the software
+  update checks and when they send the notice.
+- **General**: notifications on or off as a whole; the push service, e-mail
+  and the webhook on or off; and a test send.
+
+The service and its credentials, the messages and custom notifications are
+set up on the web settings page only. Updates of diehard-pushraker update
+the screen plugin too: it is a link into the plugin folder. Installed
+HelixScreen later? Run the installer again (Kiln OS: `ENABLE_PLUGIN
+NAME=diehard-pushraker ROOT=1`).
+
 ## What it changes
 
 **Kiln OS** (`plugin.json`, `plugin.cfg`, `moonraker.conf`, `root/`):
@@ -311,6 +337,12 @@ entries. When `.theme` is a theme plugin's folder (FF_Themes,
 FLSUN_theme), the file is kept out of that repo's git status, so the theme
 doesn't show up as changed in the update manager. `sidebar_link: False`
 under `[pushraker_updates]` takes it out, and so does uninstalling.
+
+On every printer with HelixScreen, the installer links
+`config/helixscreen/plugins/pushraker` to the plugin's `helixscreen/pushraker`
+([On the printer screen](#on-the-printer-screen-helixscreen)); a copy put
+there by hand is moved to `config/helixscreen/pushraker-plugin-backup-<date>`
+first. Uninstalling removes the link.
 
 On every printer, the notification settings are in
 `printer_data/config/pushraker.conf`, and tokens and passwords in

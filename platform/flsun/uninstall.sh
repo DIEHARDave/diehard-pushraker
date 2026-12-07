@@ -17,6 +17,9 @@ msg() { printf '\033[1;32m==>\033[0m %s\n' "$*"; }
 
 [ "$(id -u)" -ne 0 ] || { echo "run as the pi user, not root" >&2; exit 1; }
 
+msg "Removing the HelixScreen part"
+sh "${REPO_DIR}/helixscreen/link.sh" --remove "$CONFIG_DIR" || true
+
 msg "Removing the service"
 sudo systemctl disable --now "${SERVICE}.service" > /dev/null 2>&1 || true
 sudo rm -f "/etc/systemd/system/${SERVICE}.service"

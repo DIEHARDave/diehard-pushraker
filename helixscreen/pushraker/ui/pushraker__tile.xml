@@ -1,0 +1,13 @@
+<?xml version="1.0"?>
+<component>
+  <!-- Home tile: whether notifications are on and where they go; tap opens
+       the settings. -->
+  <view extends="lv_obj"
+        width="100%" height="100%" clickable="true" style_pad_all="#space_sm" style_pad_gap="#space_xxs"
+        flex_flow="column" style_flex_main_place="center" style_flex_cross_place="center" scrollable="false">
+    <event_cb trigger="clicked" callback="plugin_event" user_data="pushraker__open"/>
+    <icon name="pushraker__glyph" src="bell" size="md" variant="secondary"/>
+    <text_small name="pushraker__tile_title" text="Notifications"/>
+    <text_xs name="pushraker__tile_line" bind_text="pushraker__tile_line"/>
+  </view>
+</component>

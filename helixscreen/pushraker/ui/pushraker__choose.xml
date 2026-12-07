@@ -1,0 +1,18 @@
+<?xml version="1.0"?>
+<component>
+  <!-- The options of one setting (full-screen overlay over the list). A row
+       tap closes it and saves the option. -->
+  <view extends="overlay_panel" title="Choose" bg_color="#card_bg">
+    <lv_obj name="pushraker__choose_content"
+            width="100%" flex_grow="1" style_pad_all="#space_md" style_pad_gap="#space_sm" flex_flow="column"
+            scrollable="false">
+      <text_heading name="pushraker__choose_title" bind_text="pushraker__choose_title"/>
+      <text_small name="pushraker__choose_text" bind_text="pushraker__choose_text"
+                  width="100%" style_text_color="#text_muted"/>
+      <ui_card name="pushraker__options_card"
+               width="100%" flex_grow="1" style_pad_all="#space_xs">
+        <plugin_table name="pushraker__options"/>
+      </ui_card>
+    </lv_obj>
+  </view>
+</component>

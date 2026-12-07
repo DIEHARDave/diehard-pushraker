@@ -52,4 +52,7 @@ sudo systemctl enable "${SERVICE}.service" > /dev/null 2>&1
 # macros changed and no print is running.
 sudo "${REPO_DIR}/platform/flsun/sync.sh" --restart-moonraker
 
+# The screen part (Notifications), where HelixScreen is installed
+sh "${REPO_DIR}/helixscreen/link.sh" "$CONFIG_DIR"     || echo "diehard-pushraker: the HelixScreen part was not linked (notifications work without it)" >&2
+
 msg "Done. Open http://<printer-ip>/notifications/ to set up notifications."

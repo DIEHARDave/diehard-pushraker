@@ -37,6 +37,7 @@ if [ ! -f /ZMOD ] && [ -z "${ZMOD_PUSHRAKER_CHROOT:-}" ]; then
 fi
 
 # ---- chroot: Moonraker -----------------------------------------------------
+/bin/sh "$CHROOT_PLUGIN_DIR/helixscreen/link.sh" --remove "$CONFIG_DIR" || true
 PUSHRAKER_WEB_CHROOT=1 /bin/sh "$CHROOT_PLUGIN_DIR/platform/zmod/web.sh" stop
 # Mainsail's sidebar link (config/.theme/navi.json)
 PY=/root/moonraker-env/bin/python3

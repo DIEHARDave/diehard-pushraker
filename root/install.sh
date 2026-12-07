@@ -16,6 +16,7 @@
 #     (/data/ad5x/nginx/diehard-pushraker.conf, which Kiln's nginx.conf
 #     includes). Kiln's port 80 server is in the read-only image.
 # nginx keeps both files across reboots: no boot script is needed.
+# Then it links the HelixScreen part (helixscreen.sh), where HelixScreen is.
 set -e
 PORT=82
 CONF_DIR=/data/ad5x/nginx
@@ -90,3 +91,7 @@ fi
 rm -f $CONF.old $SNIPPET.old /tmp/diehard-pushraker-nginx.err
 nginx -s reload
 echo "pushraker settings page: http://<printer>:$where/notifications/"
+
+# The screen part (Notifications), where HelixScreen is installed
+/bin/sh "$(dirname "$0")/helixscreen.sh" ||
+	echo "diehard-pushraker: the HelixScreen part was not linked (notifications work without it)"

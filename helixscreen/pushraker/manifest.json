@@ -1,0 +1,27 @@
+{
+  "id": "pushraker",
+  "name": "Notifications",
+  "version": "0.1.0",
+  "author": "DIEHARDave",
+  "description": "diehard-pushraker's settings on the printer screen: which notifications are sent and how loud, the add-ons (printer on, Klipper restarts, AFC, update checks) and a test send. Part of diehard-pushraker, which installs it where HelixScreen is. Services and messages are set up on the web settings page.",
+  "helix_version": ">=1.1.0",
+  "permissions": ["moonraker_write"],
+  "updates": {"entry": "diehard-pushraker", "repo": "DIEHARDave/diehard-pushraker", "path": "helixscreen/pushraker"},
+  "memory_mb": 2,
+  "widgets": [
+    {
+      "id": "pushraker__tile",
+      "name": "Notifications",
+      "component": "pushraker__tile",
+      "icon": "bell",
+      "description": "Whether notifications are on and where they go; tap to change which are sent",
+      "colspan": 1,
+      "rowspan": 1,
+      "max_colspan": 2,
+      "max_rowspan": 1
+    }
+  ],
+  "settings": [
+    {"key": "open_now", "type": "action", "label": "Open the notification settings", "callback": "pushraker__open"}
+  ]
+}

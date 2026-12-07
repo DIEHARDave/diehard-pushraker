@@ -1,0 +1,84 @@
+<?xml version="1.0"?>
+<component>
+  <!-- diehard-pushraker's settings (full-screen overlay). Tabs: Notifications
+       (pushraker's notifications: push off or on with a priority, e-mail),
+       Add-ons (diehard-pushraker's notices, the Klipper console, update
+       checks) and General (on/off as a whole, services, a test send). A row
+       tap opens its options (pushraker__choose) and saves the pick. An object
+       takes at most one bind_flag rule, so each tab's list sits in its own
+       card. -->
+  <view extends="overlay_panel" title="Notifications" bg_color="#card_bg">
+    <lv_obj name="pushraker__page_content"
+            width="100%" flex_grow="1" style_pad_all="#space_md" style_pad_gap="#space_sm" flex_flow="column"
+            scrollable="false">
+      <lv_obj name="pushraker__tabs"
+              width="100%" height="content" flex_flow="row" style_pad_all="0" style_pad_gap="#space_sm"
+              scrollable="false" style_bg_opa="0" style_border_width="0">
+        <lv_button name="pushraker__btn_tab_events" width="content" height="content" style_pad_all="#space_xs">
+          <event_cb trigger="clicked" callback="plugin_event" user_data="pushraker__tab_events"/>
+          <lv_obj name="pushraker__tab_events_box" width="content" height="content" flex_flow="column"
+                  style_pad_all="0" style_pad_gap="#space_xxs" scrollable="false" clickable="false"
+                  style_bg_opa="0" style_border_width="0">
+            <lv_label name="pushraker__tab_events_label" text="Notifications"
+                      style_text_font="#font_small" style_text_color="#text"/>
+            <lv_obj name="pushraker__tab_events_bar" width="100%" height="3" clickable="false"
+                    style_bg_color="#primary" style_bg_opa="255" style_border_width="0" style_radius="0">
+              <bind_flag_if_not_eq subject="pushraker__tab" flag="hidden" ref_value="0"/>
+            </lv_obj>
+          </lv_obj>
+        </lv_button>
+        <lv_button name="pushraker__btn_tab_addons" width="content" height="content" style_pad_all="#space_xs">
+          <event_cb trigger="clicked" callback="plugin_event" user_data="pushraker__tab_addons"/>
+          <lv_obj name="pushraker__tab_addons_box" width="content" height="content" flex_flow="column"
+                  style_pad_all="0" style_pad_gap="#space_xxs" scrollable="false" clickable="false"
+                  style_bg_opa="0" style_border_width="0">
+            <lv_label name="pushraker__tab_addons_label" text="Add-ons"
+                      style_text_font="#font_small" style_text_color="#text"/>
+            <lv_obj name="pushraker__tab_addons_bar" width="100%" height="3" clickable="false"
+                    style_bg_color="#primary" style_bg_opa="255" style_border_width="0" style_radius="0">
+              <bind_flag_if_not_eq subject="pushraker__tab" flag="hidden" ref_value="1"/>
+            </lv_obj>
+          </lv_obj>
+        </lv_button>
+        <lv_button name="pushraker__btn_tab_general" width="content" height="content" style_pad_all="#space_xs">
+          <event_cb trigger="clicked" callback="plugin_event" user_data="pushraker__tab_general"/>
+          <lv_obj name="pushraker__tab_general_box" width="content" height="content" flex_flow="column"
+                  style_pad_all="0" style_pad_gap="#space_xxs" scrollable="false" clickable="false"
+                  style_bg_opa="0" style_border_width="0">
+            <lv_label name="pushraker__tab_general_label" text="General"
+                      style_text_font="#font_small" style_text_color="#text"/>
+            <lv_obj name="pushraker__tab_general_bar" width="100%" height="3" clickable="false"
+                    style_bg_color="#primary" style_bg_opa="255" style_border_width="0" style_radius="0">
+              <bind_flag_if_not_eq subject="pushraker__tab" flag="hidden" ref_value="2"/>
+            </lv_obj>
+          </lv_obj>
+        </lv_button>
+      </lv_obj>
+      <lv_obj name="pushraker__head"
+              width="100%" height="content" flex_flow="row" style_pad_all="0" style_pad_gap="#space_sm"
+              style_flex_cross_place="center" scrollable="false" style_bg_opa="0" style_border_width="0">
+        <text_small name="pushraker__status" bind_text="pushraker__status" flex_grow="1"/>
+        <lv_button name="pushraker__btn_refresh" height="content" style_pad_all="#space_xs">
+          <event_cb trigger="clicked" callback="plugin_event" user_data="pushraker__refresh"/>
+          <lv_label text="Refresh" style_text_font="#font_small" style_text_color="#text"/>
+        </lv_button>
+      </lv_obj>
+      <ui_card name="pushraker__events_card"
+               width="100%" flex_grow="1" style_pad_all="#space_xs">
+        <bind_flag_if_not_eq subject="pushraker__tab" flag="hidden" ref_value="0"/>
+        <plugin_table name="pushraker__events"/>
+      </ui_card>
+      <ui_card name="pushraker__addons_card"
+               width="100%" flex_grow="1" style_pad_all="#space_xs">
+        <bind_flag_if_not_eq subject="pushraker__tab" flag="hidden" ref_value="1"/>
+        <plugin_table name="pushraker__addons"/>
+      </ui_card>
+      <ui_card name="pushraker__general_card"
+               width="100%" flex_grow="1" style_pad_all="#space_xs">
+        <bind_flag_if_not_eq subject="pushraker__tab" flag="hidden" ref_value="2"/>
+        <plugin_table name="pushraker__general"/>
+      </ui_card>
+      <text_xs name="pushraker__hint" bind_text="pushraker__hint" width="100%"/>
+    </lv_obj>
+  </view>
+</component>
