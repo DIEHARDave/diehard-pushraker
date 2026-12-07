@@ -65,4 +65,4 @@ if [ ! -f "$TARGET/manifest.json" ]; then
     rm "$TARGET"
     die "the link $TARGET -> $SOURCE does not resolve"
 fi
-msg "linked $TARGET -> $SOURCE. Turn it on in HelixScreen: Settings > Plugins > Notifications"
+msg "linked $TARGET -> $SOURCE. Turn it on in HelixScreen: Settings > Plugins > diehard-pushraker"

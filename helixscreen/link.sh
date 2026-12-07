@@ -84,4 +84,4 @@ if [ ! -f "$TARGET/manifest.json" ]; then
     exit 1
 fi
 nudge
-msg "linked $TARGET -> $SOURCE. Turn it on in HelixScreen: Settings > Plugins > Notifications"
+msg "linked $TARGET -> $SOURCE. Turn it on in HelixScreen: Settings > Plugins > diehard-pushraker"

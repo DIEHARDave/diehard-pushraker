@@ -248,7 +248,7 @@ is on. Fluidd has no custom sidebar links yet.
 Where [HelixScreen](https://github.com/prestonbrown/helixscreen) runs, the
 installer also links **Notifications**, a HelixScreen plugin
 (`helixscreen/pushraker`), into `config/helixscreen/plugins`. Turn it on
-in HelixScreen: **Settings > Plugins > Notifications**. Then add its home
+in HelixScreen: **Settings > Plugins > diehard-pushraker**. Then add its home
 tile, or open it from that same settings entry.
 
 Three tabs, each a list; tap a row to pick from its options, and the
