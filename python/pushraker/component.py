@@ -404,6 +404,9 @@ NOTIFY_TYPES = {"complete": "success", "object_complete": "success",
 CARD_ROW_STATE = {"complete": "complete", "cancelled": "cancelled",
                   "error": "error", "shutdown": "error",
                   "paused": "paused", "file_pause": "paused"}
+# Notifications that aren't about the printer's state get no status card
+# (software updates: the last print's state and temperatures don't belong)
+NO_CARD_ROWS = frozenset({"updates"})
 FILE_CAP = 30
 # Emails about one print go in one thread (see _email_prepare). Faults
 # join it while printing and this long after the print ended.
@@ -4584,7 +4587,7 @@ class PushNotifications:
         ok = True
         card = None
         if dest.channel == "discord" and self.discord_card and \
-                discord is not None:
+                discord is not None and rid not in NO_CARD_ROWS:
             card = await self._discord_card(rid)
         for shown_title, body, path in msgs:
             title, body, headers = self._prepare(rid, dest, shown_title,
