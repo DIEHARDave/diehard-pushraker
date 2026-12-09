@@ -4430,13 +4430,19 @@ class PushNotifications:
             title, body = self._telegram_prepare(rid, title, body)
         elif dest.channel == "gotify":
             body = self._gotify_markdown(body.strip() or title)
+            body, rest = self._update_changes(
+                body, self._md_escape,
+                lambda t, u: f"[{self._md_escape(t)}]({u})")
             links = " · ".join(f"[{self._md_escape(t)}]({u})"
-                               for t, u in self._links(rid))
+                               for t, u in self._links(rid, False) + rest)
             if links:
                 body += "\n\n" + links
         elif dest.channel == "discord" and discord is not None:
             body = discord.escape(body.strip() or title)
-            links = " · ".join(discord.link(t, u) for t, u in self._links(rid))
+            body, rest = self._update_changes(body, discord.escape,
+                                              discord.link)
+            links = " · ".join(discord.link(t, u)
+                               for t, u in self._links(rid, False) + rest)
             if links:
                 body += "\n\n" + links
         return title, body, {}
@@ -4532,15 +4538,48 @@ class PushNotifications:
         blank line is kept as a line with a space."""
         def esc(t: str) -> str:
             return html.escape(t, quote=False)
+        def a(t: str, u: str) -> str:
+            return f'<a href="{html.escape(u)}">{esc(t)}</a>'
         text = esc(body.strip() or title)
-        links = " · ".join(f'<a href="{html.escape(u)}">{esc(t)}</a>'
-                           for t, u in self._links(rid))
+        text, rest = self._update_changes(text, esc, a)
+        links = " · ".join(a(t, u) for t, u in self._links(rid, False)
+                           + rest)
         if links:
             text += "\n\n" + links
         return esc(title), text.replace("\n\n", "\n \n")
 
-    def _links(self, rid: str) -> List[Tuple[str, str]]:
-        """(name, url) of the links added to emails and Telegram."""
+    def _update_changes(
+        self, text: str, esc: Callable[[str], str],
+        link: Callable[[str, str], str]
+    ) -> Tuple[str, List[Tuple[str, str]]]:
+        """Software updates, where the text has links: each entry's
+        "(+3 commits)" (or its version text, with no commit count) links
+        what the update changes. `text` is already escaped with `esc`;
+        `link(label, url)` makes a link. Returns the text and the
+        (name, url) of the entries whose line wasn't found (a custom
+        template), for the links at the end."""
+        rest: List[Tuple[str, str]] = []
+        for u in self._update_links:
+            url = str(u.get("url") or "")
+            if not url:
+                continue
+            shown_text = str(u.get("text") or "")
+            m = re.search(r"\(\+\d+ commits?\)$", shown_text)
+            head, part = (shown_text[:m.start()], m.group(0)) if m \
+                else ("", shown_text)
+            line = re.compile(r"(?m)^" + re.escape(
+                esc(f"{u['name']}: {shown_text}")) + r"(?=[ \t]*$)")
+            new = esc(f"{u['name']}: {head}") + link(part, url)
+            text, n = line.subn(lambda _m: new, text, count=1)
+            if not n:
+                rest.append((f"{u['name']} changes", url))
+        return text, rest
+
+    def _links(self, rid: str, changes: bool = True
+               ) -> List[Tuple[str, str]]:
+        """(name, url) of the links added to emails and Telegram. changes:
+        with the software updates' links (those in the text don't need
+        them)."""
         out = []
         if self.web_ui_url:
             out.append(("Web UI", self.web_ui_url))
@@ -4548,7 +4587,7 @@ class PushNotifications:
             out.append(("Live Camera", self.camera_url))
         if rid in FAULT_ROWS and self.error_index_url:
             out.append(("Error Index", self.error_index_url))
-        if rid == "updates":
+        if rid == "updates" and changes:
             # What each update changes (on GitHub), as Mainsail links it
             out.extend((f"{u['name']} changes", u["url"])
                        for u in self._update_links if u.get("url"))
