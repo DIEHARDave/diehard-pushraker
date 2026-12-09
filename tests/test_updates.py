@@ -1201,7 +1201,9 @@ if cfgmod is not None and "printer_on" in pu.native_rows():
         store = object()
 
         def __init__(self):
-            self.settings = {"console": "all", "discord_card": False}
+            # pushraker's real defaults, checked with its real validate()
+            # on save, as on a printer (it wants a whole settings set)
+            self.settings = cfgmod.defaults("AD5X-2")
             self.saved = []
             self.console_lines = []
 
@@ -1209,6 +1211,7 @@ if cfgmod is not None and "printer_on" in pu.native_rows():
             self.console_lines.append(line)
 
         async def _save(self, data):
+            self.settings = cfgmod.validate(data, self.settings)
             self.saved.append(data)
             return []
 
@@ -1231,19 +1234,20 @@ if cfgmod is not None and "printer_on" in pu.native_rows():
     run(settle())
     got = pn.saved[0] if pn.saved else {}
     rows = got.get("rows") or {}
-    check(rows.get("printer_on") == {"enabled": True, "email": False,
-                                     "priority": "high"}
-          and rows.get("klipper_restart") == {"enabled": True,
-                                              "email": False}
-          and rows.get("spool_switch") == {"enabled": False, "email": True}
-          and rows.get("power_loss", {}).get("priority") == "max"
+    def has(rid, **want):
+        row = rows.get(rid) or {}
+        return all(row.get(k) == v for k, v in want.items())
+    check(has("printer_on", enabled=True, email=False, priority="high")
+          and has("klipper_restart", enabled=True, email=False)
+          and has("spool_switch", enabled=False, email=True)
+          and has("power_loss", priority="max")
           and rows.get("filament_change", {}).get("enabled")
           and rows.get("slot_empty", {}).get("enabled"),
           f"native: power and AFC choices copied into pushraker's rows "
           f"({rows})")
     check(got.get("console") == "failures" and got.get("discord_card") is True,
           f"native: console and Discord card copied ({got})")
-    check(rows.get("updates") == {"enabled": True}
+    check(has("updates", enabled=True)
           and got.get("update_times") == "09:00"
           and got.get("update_notify") == "changes",
           f"native: update checks copied ({got})")
@@ -1266,10 +1270,13 @@ if cfgmod is not None and "printer_on" in pu.native_rows():
     pn2 = PushNative()
     sv2.comps["pushraker"] = pn2
     sv2.comps["klippy_apis"] = Kapis(["print_stats"], {})
+    before = json.loads(json.dumps(pn2.settings["rows"]))
     run(c2._migrate_native())
     rows2 = (pn2.saved[0] if pn2.saved else {}).get("rows") or {}
-    check("printer_on" in rows2 and "filament_change" not in rows2
-          and "slot_empty" not in rows2,
+    check("printer_on" in rows2
+          and rows2.get("filament_change") == before.get("filament_change")
+          and rows2.get("slot_empty") == before.get("slot_empty")
+          and rows2.get("spool_switch") == before.get("spool_switch"),
           f"native, no AFC: AFC rows left as they are ({sorted(rows2)})")
 
 for c in made:

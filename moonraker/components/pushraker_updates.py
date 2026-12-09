@@ -896,8 +896,15 @@ class PushrakerUpdates:
                         update_days=st["check_days"],
                         update_notify=st["notify"],
                         update_ignore=", ".join(st["ignore"]))
+        # pushraker checks a whole settings set (what its page sends), so
+        # the choices go on top of a copy of its current settings
+        full = json.loads(json.dumps(current))
+        full_rows = full.setdefault("rows", {})
+        for rid, row in rows.items():
+            full_rows[rid] = dict(full_rows.get(rid) or {}, **row)
+        full.update({k: v for k, v in data.items() if k != "rows"})
         try:
-            await push._save(data)
+            await push._save(full)
         except Exception as e:
             logging.warning(f"{LOG} add-on settings not copied into "
                             f"pushraker.conf: {e}")
