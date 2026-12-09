@@ -1,4 +1,4 @@
-{# Each entry of Moonraker's update manager with an update (name, text, version, remote, kind); problems: ones it would refuse, with why #}
+{# Each entry of Moonraker's update manager with an update (name, text, version, remote, kind; url: what it changes, on GitHub); problems: ones it would refuse, with why #}
 {% for u in event.updates %}
 {{ u.name }}: {{ u.text }}
 {% endfor %}

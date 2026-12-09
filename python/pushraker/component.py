@@ -1035,6 +1035,8 @@ class PushNotifications:
         # Software updates: what the last check reported (notify: changes)
         self._updates_path = os.path.join(data_path, "pushraker",
                                           "updates.json")
+        # ...and, while it's sent, the updates with links to their changes
+        self._update_links: List[Dict[str, Any]] = []
         # CodeMirror, when installed: <data>/pushraker/codemirror/
         self._cm_dir = os.path.join(data_path, "pushraker", "codemirror")
         # Thumbnails read from G-code headers Moonraker didn't parse
@@ -4546,6 +4548,10 @@ class PushNotifications:
             out.append(("Live Camera", self.camera_url))
         if rid in FAULT_ROWS and self.error_index_url:
             out.append(("Error Index", self.error_index_url))
+        if rid == "updates":
+            # What each update changes (on GitHub), as Mainsail links it
+            out.extend((f"{u['name']} changes", u["url"])
+                       for u in self._update_links if u.get("url"))
         return out
 
     async def _image(
@@ -7386,9 +7392,15 @@ class PushNotifications:
             out["reason"] = "nothing new since the last notification"
             self._skip("updates", out["reason"])
             return out
-        sent = await self._send(
-            "updates", self._title("updates"), updmod.body(ups, problems),
-            event={"count": len(ups), "updates": ups, "problems": problems})
+        self._update_links = ups
+        try:
+            sent = await self._send(
+                "updates", self._title("updates"),
+                updmod.body(ups, problems),
+                event={"count": len(ups), "updates": ups,
+                       "problems": problems})
+        finally:
+            self._update_links = []
         if sent:
             self._updates_save(sig)
         else:

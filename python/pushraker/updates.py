@@ -112,6 +112,33 @@ def order(item: Dict[str, Any]) -> int:
     return 0
 
 
+_GITHUB = re.compile(r"^(?:https?://|ssh://git@|git@)github\.com[/:]"
+                     r"([\w.-]+)/([\w.-]+?)(?:\.git)?/?$")
+
+
+def changes_url(info: Dict[str, Any]) -> str:
+    """Where to read what an update changes, as Mainsail links it: on
+    GitHub, the commits between the installed and the new version (a
+    git repo), or the new release (a web client). "" when there's
+    none."""
+    kind = str(info.get("configured_type") or "")
+    if kind == "web":
+        owner = str(info.get("owner") or "")
+        repo = str(info.get("repo_name") or "")
+        tag = str(info.get("remote_version") or "")
+        if owner and repo and "?" not in (owner, repo) \
+                and tag not in ("", "?"):
+            return f"https://github.com/{owner}/{repo}/releases/tag/{tag}"
+        return ""
+    m = _GITHUB.match(str(info.get("remote_url") or "").strip())
+    old = str(info.get("current_hash") or "")
+    new = str(info.get("remote_hash") or "")
+    if not m or not re.fullmatch(r"[0-9a-f]{7,40}", old) \
+            or not re.fullmatch(r"[0-9a-f]{7,40}", new) or old == new:
+        return ""
+    return f"https://github.com/{m[1]}/{m[2]}/compare/{old}...{new}"
+
+
 def pending(version_info: Dict[str, Any], ignore: Iterable[str] = ()
             ) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
     """(updates, problems) from the update manager's version_info (what
@@ -121,7 +148,8 @@ def pending(version_info: Dict[str, Any], ignore: Iterable[str] = ()
     A problem: an entry with an update that Moonraker would refuse (not a
     valid install, local changes, a corrupt repo); its "why" says which.
     Each: name, kind, text ("v1.2.0 → v1.3.0 (+4 commits)"), and for
-    software its version and remote version."""
+    software its version, remote version and, when there's one, url
+    (what the update changes, changes_url)."""
     ignore = {str(n).lower() for n in ignore}
     updates: List[Dict[str, Any]] = []
     problems: List[Dict[str, Any]] = []
@@ -157,6 +185,9 @@ def pending(version_info: Dict[str, Any], ignore: Iterable[str] = ()
             text += f" (+{behind} commit{'s' if behind != 1 else ''})"
         item = {"name": name, "kind": kind, "text": text,
                 "version": version, "remote": remote}
+        url = changes_url(info)
+        if url:
+            item["url"] = url
         why = ""
         if info.get("is_valid") is False:
             why = "not a valid install"
