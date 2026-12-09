@@ -851,8 +851,13 @@ class PushrakerUpdates:
         push = None
         for _ in range(int(PUSH_READY_WAIT)):
             push = self._push()
+            # pushraker's settings are loaded at its own Klipper ready,
+            # which may come after ours: wait for them (a whole set)
             if push is not None and getattr(push, "store", None) is not None \
-                    and callable(getattr(push, "_save", None)):
+                    and callable(getattr(push, "_save", None)) \
+                    and getattr(push, "_ready_once", True) \
+                    and isinstance(getattr(push, "settings", None), dict) \
+                    and "rows" in push.settings:
                 break
             await asyncio.sleep(1.)
         else:
