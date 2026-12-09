@@ -1357,6 +1357,10 @@ class PushNotifications:
         self._console_errors: Deque[Tuple[float, str]] = \
             collections.deque(maxlen=5)
         self._runout_sensors: List[str] = []
+        # The runout sensors that had filament when this job started: only
+        # those can say it ran out (one without filament at the start, e.g.
+        # nothing loaded on purpose, says nothing)
+        self._sensors_loaded: Set[str] = set()
         self._afc_on = False
         self._filament_job = 0      # bumped per job; stops an old watcher
         # Print jobs started: "once per print job" (the time after a print
@@ -5246,6 +5250,13 @@ class PushNotifications:
         self._report_next = None
         if self._first_layer_sent or self._milestones_sent:
             self._skip("progress", f"job already at layer {layer}, {pct:.0f}%")
+        self._sensors_loaded = set()
+        if self._runout_sensors:
+            st = await self._query({s: ["filament_detected"]
+                                    for s in self._runout_sensors})
+            self._sensors_loaded = {
+                s for s in self._runout_sensors
+                if (st.get(s) or {}).get("filament_detected") is True}
         self._job_active = True
         return pct / 100.
 
@@ -7104,7 +7115,7 @@ class PushNotifications:
         state = await self._query(objs) if objs else {}
         for s in self._runout_sensors:
             st = state.get(s) or {}
-            if st.get("enabled", True) and \
+            if s in self._sensors_loaded and st.get("enabled", True) and \
                     st.get("filament_detected") is False:
                 return found("Filament ran out", "runout_sensor",
                              s.split(" ", 1)[1])
