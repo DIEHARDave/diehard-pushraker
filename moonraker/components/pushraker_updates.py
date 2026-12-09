@@ -175,6 +175,28 @@ CONSOLE_MODES = ("all", "failures", "none")
 CONSOLE_DEFAULT = "failures"
 
 
+def native_rows() -> set:
+    """The notification ids the vendored pushraker has itself. Since the
+    add-ons went into pushraker (printer_on, klipper_restart, AFC on its
+    filament rows, power loss on Zmod/Kiln/T1, the Klipper console setting,
+    the Discord status card, Software updates), this plugin stops sending
+    its own copies so nothing goes out twice."""
+    try:
+        from pushraker import settings as cfgmod  # type: ignore
+        return {r[0] for r in cfgmod.ROWS}
+    except Exception:
+        return set()
+
+
+# Our add-on rows and where they went in pushraker
+NATIVE_ROW = {"printer_on": "printer_on", "klipper_restart": "klipper_restart",
+              "power_loss": "power_loss", "afc_filament": "filament_change",
+              "afc_backup": "spool_switch", "afc_runout": "slot_empty"}
+# Bumped when the one-time copy of the add-on choices into pushraker.conf
+# changes
+NATIVE_MIGRATION = 1
+
+
 def console_shows(mode: str, line: str) -> bool:
     if mode == "all":
         return True
@@ -801,6 +823,11 @@ class PushrakerUpdates:
                 logging.info(f"{LOG} {changed}")
         except Exception as e:
             logging.info(f"{LOG} Mainsail sidebar link not changed: {e}")
+        if self._native("updates"):
+            # pushraker's own Software updates row does the checks now
+            logging.info(f"{LOG} pushraker has Software updates; this "
+                         "plugin's update notices are off")
+            return
         if not self.enabled:
             logging.info(f"{LOG} update notices are off")
         self._spawn(self._schedule())
@@ -808,10 +835,86 @@ class PushrakerUpdates:
             self._spawn(self._resume())
         self._reconcile()
 
+    def _native(self, rid: str) -> bool:
+        """pushraker has this notification itself (see native_rows)."""
+        if not getattr(self, "_native_ids", None):
+            self._native_ids = native_rows()
+        return rid in self._native_ids
+
+    async def _migrate_native(self) -> None:
+        """Once: the add-on choices saved on this plugin's page (power and
+        AFC rows, the console setting, the Discord cards, the update
+        checks) copied into pushraker.conf, where pushraker now has them,
+        so an update keeps what the user had."""
+        if self.state.get("native_migrated", 0) >= NATIVE_MIGRATION:
+            return
+        push = None
+        for _ in range(int(PUSH_READY_WAIT)):
+            push = self._push()
+            if push is not None and getattr(push, "store", None) is not None \
+                    and callable(getattr(push, "_save", None)):
+                break
+            await asyncio.sleep(1.)
+        else:
+            logging.info(f"{LOG} pushraker not ready: add-on settings not "
+                         "copied yet")
+            return
+        have = native_rows()
+        try:
+            kapis = self.server.lookup_component("klippy_apis")
+            objs = await kapis.get_object_list(default=[])
+        except Exception:
+            objs = []
+        afc = "AFC" in objs and any(o.startswith(("AFC_lane ", "AFC_stepper "))
+                                    for o in objs)
+        rows: Dict[str, Any] = {}
+        for ours, theirs in NATIVE_ROW.items():
+            if theirs not in have or (ours in AFC_ROWS and not afc):
+                continue
+            row = self.power.get(ours) or {}
+            rows[theirs] = {"enabled": bool(row.get("push")),
+                            "email": bool(row.get("email"))}
+            if row.get("push") and ours in POWER_PRIORITY:
+                rows[theirs]["priority"] = POWER_PRIORITY[ours]
+        data: Dict[str, Any] = {"rows": rows}
+        current = getattr(push, "settings", None) or {}
+        if "console" in current:
+            data["console"] = self.console
+        if "discord_card" in current:
+            cards = None
+            try:
+                cards = self.server.lookup_component("pushraker_cards")
+            except Exception:
+                pass
+            # [pushraker_cards] discord_cards (on unless turned off)
+            data["discord_card"] = cards is not None and \
+                bool(getattr(cards, "configured", True))
+        if "updates" in have:
+            st = self.settings
+            rows["updates"] = {"enabled": bool(st["enabled"])}
+            data.update(update_times=st["check_time"],
+                        update_days=st["check_days"],
+                        update_notify=st["notify"],
+                        update_ignore=", ".join(st["ignore"]))
+        try:
+            await push._save(data)
+        except Exception as e:
+            logging.warning(f"{LOG} add-on settings not copied into "
+                            f"pushraker.conf: {e}")
+            return
+        self.state["native_migrated"] = NATIVE_MIGRATION
+        self._save()
+        logging.info(f"{LOG} add-on settings copied into pushraker.conf: "
+                     f"{data}")
+
     async def _ep_settings(self, web_request: Any) -> Dict[str, Any]:
         method = str(getattr(web_request.get_request_type(), "name", "")
                      or web_request.get_request_type()).upper()
         if method.endswith("POST"):
+            if self._native("updates"):
+                raise self.server.error(
+                    "Software updates are pushraker's own now: change them "
+                    "in its list", 409)
             args = dict(web_request.get_args() or {})
             try:
                 new = normalize(dict(self.settings, **{
@@ -850,6 +953,9 @@ class PushrakerUpdates:
             "last_check": self.state.get("last_check"),
             "timezone": str(getattr(tz, "key", "") or tz or "") or
             time.strftime("%Z"),
+            # pushraker's own Software updates row does the checks: this
+            # plugin's System section is left off its page
+            "native": self._native("updates"),
             "updates": len((self.state.get("notice") or {}).get("items")
                            or []),
         }
@@ -1151,6 +1257,12 @@ class PushrakerUpdates:
             self._save()
             logging.info(f"{LOG} saved from the page: {self.power}, "
                          f"console {self.console}")
+        if self._native("printer_on"):
+            # In pushraker's own list now (its settings page and
+            # server.pushraker.get_config)
+            return {"native": True, "rows": {}, "defaults": {},
+                    "available": [], "last": None, "console": None,
+                    "console_default": CONSOLE_DEFAULT}
         self._hook_console()
         available = ["printer_on", "klipper_restart"] + \
             (["power_loss"] if self._pl_source else []) + \
@@ -1167,6 +1279,9 @@ class PushrakerUpdates:
         if push is None or getattr(push, "_diehard_console", False) or \
                 not callable(getattr(push, "_console", None)):
             return
+        # pushraker's own Klipper console setting does this now
+        if "console" in (getattr(push, "settings", None) or {}):
+            return
         orig = push._console
 
         def console(line: str) -> None:
@@ -1176,6 +1291,11 @@ class PushrakerUpdates:
         push._diehard_console = True
 
     async def _on_klippy_ready(self) -> None:
+        if self._native("printer_on"):
+            # pushraker sends Printer on, Klipper restarted, Print
+            # interrupted and the AFC notices itself
+            self._spawn(self._migrate_native())
+            return
         self._hook_console()
         first = not self._seen_ready
         self._seen_ready = True

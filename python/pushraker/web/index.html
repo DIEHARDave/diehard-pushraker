@@ -133,6 +133,8 @@
     .nt-sub { display: block; margin-top: 4px; padding-left: 26px; font-size: 12px; color: #8a8f98; white-space: normal; }
     .nt-sub select.nt-input.nt-layer { font-size: 12px; padding: 2px 4px; max-width: 140px; }
     .nt-sub input.nt-input.nt-deg { width: 56px; font-size: 12px; padding: 2px 4px; display: inline-block; }
+    .nt-sub input.nt-input.nt-upd { width: 110px; font-size: 12px; padding: 2px 4px; display: inline-block; }
+    .nt-sub input.nt-input.nt-upd-wide { width: 180px; }
     .nt-foot { font-size: 12px; color: #8a8f98; margin: 0 0 16px; }
     .nt-table select.nt-input { padding: 5px 8px; width: 120px; }
     .nt-table td input[type=checkbox] { vertical-align: middle; }
@@ -479,6 +481,11 @@
                 <div class="nt-hint">Added to high and max priority notifications: a user ID, <b>role:</b>role ID, <b>everyone</b> or <b>here</b>.</div>
             </div>
         </div>
+        <div class="nt-grid" id="nt-discord-card">
+            <div class="nt-field" style="grid-column:1 / -1">
+                <label><input type="checkbox" id="nt-dc-card"> Status card: the printer's state under the text (status, temperatures, progress, print time, ETA, layer, file), colored by the state</label>
+            </div>
+        </div>
         <div class="nt-grid" id="nt-ntfy">
             <div class="nt-field" id="nt-server-field">
                 <label for="nt-server">Server URL</label>
@@ -599,6 +606,14 @@
             <div class="nt-field">
                 <label for="nt-tz">Time zone <button type="button" class="nt-i pr-info" data-info="By default, the time zone of the last browser to save this page. A template can set its own: {% set timezone = &quot;Europe/Warsaw&quot; %}." aria-label="About">?</button></label>
                 <select class="nt-input" id="nt-tz"></select>
+            </div>
+            <div class="nt-field">
+                <label for="nt-console">Klipper console <button type="button" class="nt-i pr-info" data-info="What pushraker writes in the Klipper console about the notifications it sends." aria-label="About">?</button></label>
+                <select class="nt-input" id="nt-console">
+                    <option value="all">Every notification sent</option>
+                    <option value="failures">Only failed sends</option>
+                    <option value="none">Nothing</option>
+                </select>
             </div>
             <div class="nt-field" style="grid-column: 1 / -1">
                 <label for="nt-printer-url">Printer URL for buttons (optional)</label>
@@ -911,7 +926,7 @@
 (function () {
     'use strict';
     const PRIORITY_LABELS = { min: 'Min', low: 'Low', default: 'Default', high: 'High', max: 'Max' };
-    const GROUP_LABELS = { chamber: 'Chamber temperature', fault: 'Faults', filaments: 'Filaments' };
+    const GROUP_LABELS = { chamber: 'Chamber temperature', fault: 'Faults', filaments: 'Filaments', printer: 'Printer', system: 'System' };
     const el = id => document.getElementById(id);
     // The spool settings, moved under the filaments' rows on each render
     const flBox = el('nt-filament');
@@ -1024,6 +1039,14 @@
             const report = meta.id === 'status_report'
                 ? `<span class="nt-sub">Every <input class="nt-input nt-layer nt-deg" id="nt-report-interval" type="number" min="5" max="720" inputmode="numeric" value="${esc(state.report_interval)}"> minutes of print time (a pause stops the clock)</span>`
                 : '';
+            // Software updates: when Moonraker's update manager is checked
+            const updDays = [['daily', 'every day'], ['weekdays', 'weekdays'], ['weekends', 'weekends']];
+            if (!updDays.some(([v]) => v === state.update_days)) updDays.push([state.update_days, state.update_days]);
+            const updates = meta.id === 'updates'
+                ? `<span class="nt-sub">Moonraker's update manager, checked at <input class="nt-input nt-upd" id="nt-upd-times" type="text" placeholder="09:00, 21:00" value="${esc(state.update_times)}"> <select class="nt-input nt-layer" id="nt-upd-days">${updDays.map(([v, l]) =>
+                    `<option value="${esc(v)}"${v === state.update_days ? ' selected' : ''}>${esc(l)}</option>`).join('')}</select>; notify <select class="nt-input nt-layer" id="nt-upd-notify">${[['changes', 'when something new turns up'], ['always', 'at every check']].map(([v, l]) =>
+                    `<option value="${v}"${v === state.update_notify ? ' selected' : ''}>${l}</option>`).join('')}</select></span><span class="nt-sub">Leave out <input class="nt-input nt-upd nt-upd-wide" id="nt-upd-ignore" type="text" placeholder="e.g. system, mainsail" value="${esc(state.update_ignore)}"></span><span class="nt-sub"><button type="button" class="btn btn-secondary nt-mini" id="nt-upd-check" style="margin-left:0">Check now</button> <span class="nt-dim" id="nt-upd-result">Saved settings: looks for updates now and sends them, even if nothing changed</span></span>`
+                : '';
             const calib = meta.id === 'calibration'
                 ? '<span class="nt-sub">Notifies when complete, failed or requires user intervention</span>'
                 : meta.id === 'preprint_done'
@@ -1044,7 +1067,7 @@
                     ? '<span class="nt-sub"><code>RESPOND PREFIX=notify MSG="Title || Message || priority"</code> (priority optional)</span>'
                     : '';
             return html + `<tr data-row="${meta.id}">
-                <td><span class="nt-icon">${meta.icon}</span>${layer ? `${layer} <span class="nt-name">layer complete</span>` : `<span class="nt-name">${esc(meta.label)}</span>`}${objects}${marks}${driver}${bed}${upcoming}${report}${calib}<span class="nt-sub nt-data-inline"><span class="nt-dim">${editButton(meta.id)}</span></span></td>
+                <td><span class="nt-icon">${meta.icon}</span>${layer ? `${layer} <span class="nt-name">layer complete</span>` : `<span class="nt-name">${esc(meta.label)}</span>`}${objects}${marks}${driver}${bed}${upcoming}${report}${updates}${calib}<span class="nt-sub nt-data-inline"><span class="nt-dim">${editButton(meta.id)}</span></span></td>
                 <td class="nt-c nt-col-push"><input type="checkbox" data-enabled="${meta.id}"${row.enabled ? ' checked' : ''}></td>
                 <td class="nt-c nt-col-email"><input type="checkbox" data-email="${meta.id}"${row.email ? ' checked' : ''}></td>
                 <td class="nt-data"><span class="nt-dim">${editButton(meta.id)}</span></td>
@@ -1244,6 +1267,8 @@
         'event.issues': ['label', 'extruder', 'name', 'spool_id', 'status', 'grams_left', 'grams_full', 'grams_needed', 'enough', 'refill', 'refill_exact', 'backups', 'together.grams', 'together.status', 'together.unknown', 'quad_replenish.on', 'quad_replenish.where', 'blockers'],
         'event.drivers': ['name', 'temperature', 'hot'],
         'event.next': ['label', 'slot', 'name'],
+        'event.updates': ['name', 'text', 'version', 'remote', 'kind'],
+        'event.problems': ['name', 'text', 'why', 'version', 'remote', 'kind'],
         '.backups': ['label', 'ace', 'extruder', 'slot', 'name', 'spool_id', 'grams_left', 'grams_full', 'also_needed', 'exact'],
         '.blockers': ['extruder', 'reason']
     };
@@ -2376,6 +2401,7 @@
         el('nt-telegram').style.display = provider === 'telegram' ? '' : 'none';
         el('nt-discord').style.display = provider === 'discord' ? '' : 'none';
         el('nt-discord-dm').style.display = provider === 'discord_dm' ? '' : 'none';
+        el('nt-discord-card').style.display = provider === 'discord' || provider === 'discord_dm' ? '' : 'none';
         el('nt-dc-hook').placeholder = state.has_secret && state.provider === 'discord' ? 'Saved (leave empty to keep)' : 'https://discord.com/api/webhooks/...';
         el('nt-dc-token').placeholder = state.has_secret && state.provider === 'discord_dm' ? 'Saved (leave empty to keep)' : '';
         el('nt-tg-token').placeholder = state.has_secret && state.provider === 'telegram' ? 'Saved (leave empty to keep)' : '123456789:ABC...';
@@ -2455,11 +2481,20 @@
         el('nt-tg-chat').value = data.telegram_chat || '';
         el('nt-dc-user').value = data.discord_user || '';
         el('nt-dc-mention').value = data.discord_mention || '';
+        el('nt-dc-card').checked = !!data.discord_card;
         el('nt-server').value = data.server;
         el('nt-topic').value = data.topic;
         el('nt-auth').value = data.auth;
         el('nt-username').value = data.username;
-        el('nt-name').value = data.name; { const n = data.name || (data.meta && data.meta.default_name) || ''; const h = document.querySelector('h1 > span'); if (h) h.textContent = 'Push notifications' + (n ? ' - ' + n : ''); document.title = n ? `${n} · Push notifications` : 'Push notifications'; }
+        el('nt-name').value = data.name;
+        // The printer's name in the page header and the browser tab, so
+        // each printer's page is easy to tell apart
+        {
+            const n = data.name || data.meta.default_name || '';
+            document.querySelector('h1 > span').textContent = 'Push notifications' + (n ? ' - ' + n : '');
+            document.title = n ? `${n} · Push notifications` : 'Push notifications';
+        }
+        el('nt-console').value = data.console || 'all';
         el('nt-name').placeholder = data.meta.default_name || 'Printer';
         el('nt-name-info').dataset.info = `Shown by default in every title, e.g. "✅ ${data.name || data.meta.default_name || 'Printer'} complete".`;
         el('nt-printer-url').value = data.printer_url;
@@ -2484,7 +2519,7 @@
             // Outlined once the rows are drawn
             setTimeout(() => {
                 liveCheckAll();
-                const FIELD_INPUT = { driver_temp: 'nt-driver-hot', bed_cool_temp: 'nt-bed-cool', upcoming_pause_layers: 'nt-upcoming-layers', report_interval: 'nt-report-interval', layers_complete: 'nt-layers', email_port: 'nt-email-port', filament_low_percent: 'nt-fl-percent' };
+                const FIELD_INPUT = { driver_temp: 'nt-driver-hot', bed_cool_temp: 'nt-bed-cool', upcoming_pause_layers: 'nt-upcoming-layers', report_interval: 'nt-report-interval', update_times: 'nt-upd-times', update_days: 'nt-upd-days', update_notify: 'nt-upd-notify', update_ignore: 'nt-upd-ignore', layers_complete: 'nt-layers', email_port: 'nt-email-port', filament_low_percent: 'nt-fl-percent' };
                 const input = el(FIELD_INPUT[pb.field] || '');
                 if (input) {
                     input.classList.add('nt-bad');
@@ -2699,6 +2734,7 @@
             telegram_chat: el('nt-tg-chat').value.trim(),
             discord_user: el('nt-dc-user').value.trim(),
             discord_mention: el('nt-dc-mention').value.trim().replace(/^@/, ''),
+            discord_card: el('nt-dc-card').checked,
             username: el('nt-username').value.trim(),
             name: el('nt-name').value.trim() || state.meta.default_name || 'Printer',
             camera: el('nt-camera').value,
@@ -2713,6 +2749,10 @@
             bed_cool_temp: el('nt-bed-cool') ? parseInt(el('nt-bed-cool').value, 10) || 40 : state.bed_cool_temp,
             upcoming_pause_layers: el('nt-upcoming-layers') ? parseInt(el('nt-upcoming-layers').value, 10) || 3 : state.upcoming_pause_layers,
             report_interval: el('nt-report-interval') ? parseInt(el('nt-report-interval').value, 10) || 30 : state.report_interval,
+            update_times: el('nt-upd-times') ? el('nt-upd-times').value.trim() : state.update_times,
+            update_days: el('nt-upd-days') ? el('nt-upd-days').value : state.update_days,
+            update_notify: el('nt-upd-notify') ? el('nt-upd-notify').value : state.update_notify,
+            update_ignore: el('nt-upd-ignore') ? el('nt-upd-ignore').value.trim() : state.update_ignore,
             complete_objects: el('nt-complete-objects') ? el('nt-complete-objects').value : state.complete_objects,
             filament_low_percent: parseInt(el('nt-fl-percent').value, 10) || 0,
             filament_low_grams: parseInt(el('nt-fl-grams').value, 10) || 0,
@@ -2732,6 +2772,7 @@
             // The printer's clock may be UTC: ETAs are shown in this browser's time zone
             timezone: el('nt-tz').value || 'browser',
             browser_timezone: BROWSER_TZ,
+            console: el('nt-console').value || 'all',
             rows, templates,
             custom: customs.map(pickCustom)
         };
@@ -2873,6 +2914,29 @@
             busy(false);
         }
     }
+
+    // Check now (Software updates): uses the saved settings, sends even
+    // when the list is the same as the last notification
+    async function checkUpdates() {
+        const btn = el('nt-upd-check'), out = el('nt-upd-result');
+        if (!btn || btn.disabled) return;
+        btn.disabled = true;
+        out.textContent = 'Looking for updates…';
+        try {
+            const r = await api('/server/pushraker/updates_check', 'POST');
+            const n = (r.updates || []).length, p = (r.problems || []).length;
+            const found = n ? `${n} update${n === 1 ? '' : 's'}` : 'Up to date';
+            const more = p ? `, ${p} that can't be updated` : '';
+            out.textContent = found + more + (r.sent ? ', sent' : r.reason && (n || p) ? ` (${r.reason})` : '');
+        } catch (e) {
+            out.textContent = e.message;
+        } finally {
+            btn.disabled = false;
+        }
+    }
+    document.addEventListener('click', e => {
+        if (e.target && e.target.id === 'nt-upd-check') checkUpdates();
+    });
 
     async function load() {
         try {

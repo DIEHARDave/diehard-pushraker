@@ -262,6 +262,17 @@ class FakePush:
 
 import asyncio  # noqa: E402
 
+# pushraker with its own status card (discord.card_embed): these cards
+# stand down, nothing is wrapped
+if callable(getattr(pr_discord, "card_embed", None)):
+    push = FakePush()
+    native = pushraker_cards.load_component(FakeMRConfig(FakeServer(push)))
+    asyncio.run(native.component_init())
+    check(pr_discord._payload is real_payload and not native.cards
+          and native.configured,
+          "pushraker's own status card: these cards stay off")
+# The cards themselves, as with a pushraker before its own status card
+_card_embed = pr_discord.__dict__.pop("card_embed", None)
 push = FakePush()
 cards = pushraker_cards.load_component(FakeMRConfig(FakeServer(push)))
 check(pr_discord._payload is not real_payload, "cards wrap discord._payload")
@@ -331,6 +342,8 @@ check(getattr(pr_discord._payload, "_kiln_card", False)
       and getattr(push._attempts, "_kiln_card", False),
       "wrapped at component_init once pushraker is importable")
 late.close()
+if _card_embed is not None:
+    pr_discord.card_embed = _card_embed
 
 # moonraker/pushraker_updates.py reads pushraker's destinations: its rows,
 # and the Discord URLs inside Apprise's plugin objects

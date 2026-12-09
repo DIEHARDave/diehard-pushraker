@@ -16,9 +16,10 @@ server:status_update, and the Klippy connection isn't a component.
 from __future__ import annotations
 import importlib.util
 import inspect
+import logging
 import os
 from enum import Enum
-from typing import Any, Callable, Dict
+from typing import Any, Callable, Dict, Optional
 
 def _common() -> Any:
     # Only when `moonraker` is a package: on a flat Moonraker the name is
@@ -177,3 +178,46 @@ def register_page(server: Any, path: str, callback: Callable[..., Any]
     if "auth_required" in params:
         kw["auth_required"] = False
     server.register_endpoint(path, ["GET"], callback, **kw)
+
+
+async def update_status(server: Any, refresh: bool) -> Optional[Dict[str, Any]]:
+    """Moonraker's update manager's version_info (what
+    /machine/update/status answers), straight from the component: None
+    when Moonraker has no [update_manager]. refresh: each entry looks for
+    updates first (as Check for updates does); never while an update
+    runs. Moonraker's own UpdateManager keeps its entries in
+    get_updaters() (older releases: the updaters attribute), each with
+    get_update_status(), refreshed under its cmd_request_lock."""
+    try:
+        um = server.lookup_component("update_manager", None)
+    except Exception:
+        um = None
+    if um is None:
+        return None
+    getter = getattr(um, "get_updaters", None)
+    updaters = getter() if callable(getter) else getattr(um, "updaters", None)
+    if not isinstance(updaters, dict):
+        return None
+    helper = getattr(um, "cmd_helper", None)
+    try:
+        busy = bool(helper.is_update_busy()) if helper is not None else False
+    except Exception:
+        busy = False
+    if refresh and not busy:
+        lock = getattr(um, "cmd_request_lock", None)
+        for name, updater in list(updaters.items()):
+            try:
+                if lock is not None:
+                    async with lock:
+                        await updater.refresh()
+                else:
+                    await updater.refresh()
+            except Exception as e:
+                logging.info("[pushraker] update check, %s: %s", name, e)
+    out: Dict[str, Any] = {}
+    for name, updater in list(updaters.items()):
+        try:
+            out[name] = updater.get_update_status()
+        except Exception as e:
+            logging.info("[pushraker] update status, %s: %s", name, e)
+    return out

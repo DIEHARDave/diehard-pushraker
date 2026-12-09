@@ -349,6 +349,28 @@ On every printer, the notification settings are in
 `printer_data/pushraker.secrets` (outside the config folder, never served).
 Uninstalling keeps both, so a reinstall picks them up again.
 
+## Test build: the add-ons inside pushraker
+
+Branch `test/upstream-native` (not released) carries a pushraker built from
+the pull requests that put these add-ons into pushraker itself
+(DIEHARDave/pushraker `test/all-prs`). With it:
+
+- Printer on, Klipper restarted, Print interrupted (power loss recovery on
+  Zmod, Kiln OS and the T1), the AFC notices, the Klipper console setting,
+  the Discord status card and Software updates are pushraker's own rows
+  and settings, on its page and in the screen plugin's Notifications tab.
+- This plugin stops sending its own copies of them, and at the first start
+  copies what was set on its page into pushraker.conf once (state
+  `native_migrated` in `.pushraker_updates.json`).
+- Left out for now: the Update buttons inside the Discord update message,
+  the Discord bot and the LAN confirm page (pushraker's Software updates
+  notice has no buttons yet).
+- Still this plugin's: the settings page on port 81, the Mainsail sidebar
+  link, the installers for Kiln OS, Zmod and the T1, the screen plugin.
+
+`python tools/vendor.py --git https://github.com/DIEHARDave/pushraker@test/all-prs`
+refills `python/` from that branch.
+
 ## Updates
 
 Fluidd or Mainsail, Software Updates: **diehard-pushraker**. Kiln OS:

@@ -24,6 +24,8 @@ import urllib.request
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 from urllib.parse import quote, urlparse
 
+from . import updates as updmod
+
 PROVIDERS = ["ntfy", "gotify", "pushover", "telegram", "discord",
              "discord_dm"]
 EMAIL_SECURITY = ["starttls", "ssl", "none"]
@@ -40,6 +42,10 @@ TELEGRAM_API = "https://api.telegram.org/bot"
 # added to high and max
 DISCORD_PING = ("high", "max")
 AUTH_MODES = ["none", "token", "basic"]
+# What pushraker writes in the Klipper console about its sends: every line
+# ("Sent notification ..."), only the failures (lines starting "!!"), or
+# nothing
+CONSOLE_MODES = ("all", "failures", "none")
 
 # id, label, icon, default push, default priority, image ("render",
 # "snapshot", "spool" (drawn spool picture) or None), group, default email
@@ -94,9 +100,10 @@ ROWS = [
     # Spoolman: Spoolman only adds the spools' names and weights
     ("spool_switch", "Switched to backup spool", "🔄", True, "default",
      "spool", "refill", False),
-    # multiACE: the slot feeding a toolhead went empty mid-print
-    ("slot_empty", "Spool in ACE slot ran out", "🧵", True, "default",
-     "spool", "refill", False),
+    # multiACE: the slot feeding a toolhead went empty mid-print; AFC: a
+    # lane ran out with no backup lane set up
+    ("slot_empty", "Spool in ACE slot or AFC lane ran out", "🧵", True,
+     "default", "spool", "refill", False),
     # Chamber temperature: only when a print job waits on a chamber target
     # (any chamber heater, or Snapmaker's own chamber wait)
     ("chamber_waiting", "Waiting for chamber temperature", "🌡️", True,
@@ -115,6 +122,17 @@ ROWS = [
     # job, again after a pause
     ("driver_hot", "Driver running hot", "🌡️", True, "max", "snapshot",
      "fault", True),
+    # The printer: Klipper ready after the printer was switched on (once
+    # per boot), and ready again after a Klipper restart (off by default:
+    # every RESTART and FIRMWARE_RESTART sends it)
+    ("printer_on", "Printer on", "🟢", False, "high", None, "printer", False),
+    ("klipper_restart", "Klipper restarted", "🔄", False, "default", None,
+     "printer", False),
+    # Moonraker's update manager, checked at update_times on update_days:
+    # what has an update (off by default; the webhook only gets it when
+    # push or email is on, see OPT_IN_ROWS)
+    ("updates", "Software updates", "⬆️", False, "default", None, "system",
+     False),
 ]
 ROW_IDS = [r[0] for r in ROWS]
 
@@ -159,14 +177,18 @@ TEMPLATES = [
     ("power_loss", "power_loss", "Power loss recovery", "camera",
      JOB_IMAGES),
     ("driver_hot", "driver_hot", "Driver running hot", "camera", JOB_IMAGES),
+    ("printer_on", "printer_on", "Printer on", "none", ("none", "camera")),
+    ("klipper_restart", "klipper_restart", "Klipper restarted", "none",
+     ("none", "camera")),
+    ("updates", "updates", "Software updates", "none", ("none",)),
     ("filament_short", "filament_short", "Not enough filament", "graphic",
      SPOOL_IMAGES),
     ("filament_low", "filament_low", "Spool running low", "graphic",
      SPOOL_IMAGES),
     ("spool_switch", "spool_switch", "Switched to backup spool", "graphic",
      SPOOL_IMAGES),
-    ("slot_empty", "slot_empty", "Spool in ACE slot ran out", "graphic",
-     SPOOL_IMAGES),
+    ("slot_empty", "slot_empty", "Spool in ACE slot or AFC lane ran out",
+     "graphic", SPOOL_IMAGES),
 ]
 TEMPLATE_KEYS = [t[0] for t in TEMPLATES]
 TEMPLATE = {t[0]: t for t in TEMPLATES}
@@ -226,6 +248,9 @@ SPOOLMAN_ROWS = ("filament_short", "filament_low", "spool_switch")
 SPOOLMAN_ONLY = ("filament_short", "filament_low")
 # The rows the Klipper print hooks act on (_PRINT_END_NTFY, _CANCEL_PRINT_NTFY)
 HOOK_ROWS = ("complete", "cancelled", "error")
+# Rows the webhook only gets when push or email is on for them (they make
+# the component do something of its own, like checking for updates)
+OPT_IN_ROWS = ("updates",)
 
 RX_SERVER = re.compile(r"https?://[A-Za-z0-9.\-]+(:\d{1,5})?/?")
 RX_TOPIC = re.compile(r"[A-Za-z0-9_\-]{1,64}")
@@ -266,14 +291,16 @@ STRING_FIELDS = ("provider", "server", "topic", "auth", "username",
                  "complete_objects",
                  "email_host",
                  "email_security", "email_username", "email_from",
-                 "email_to", "progress_marks", "time_left")
+                 "email_to", "progress_marks", "time_left", "console",
+                 "update_times", "update_days", "update_notify",
+                 "update_ignore")
 # Free text with line breaks (stored with \n escaped)
 SECRET_FIELDS = ("secret", "email_password", "webhook_url")
 INT_FIELDS = ("layers_complete", "email_port", "filament_low_percent",
               "filament_low_grams", "driver_temp", "report_interval",
               "bed_cool_temp", "upcoming_pause_layers")
 BOOL_FIELDS = ("enabled", "push_enabled", "email_enabled", "webhook_enabled",
-               "filament_unknown")
+               "filament_unknown", "discord_card")
 # Settings the form fills in for common providers
 EMAIL_PRESETS = {
     "gmail": {"label": "Gmail", "host": "smtp.gmail.com", "port": 587,
@@ -379,6 +406,8 @@ def _defaults(name: str) -> Dict[str, Any]:
         "telegram_chat": "",
         "discord_user": "",
         "discord_mention": "",
+        # Discord: the printer's state as fields under the text
+        "discord_card": False,
         "secret": "",
         "secret_for": "",       # the service the push secret belongs to
         "email_password_for": "",   # the SMTP server and account it's for
@@ -392,6 +421,8 @@ def _defaults(name: str) -> Dict[str, Any]:
         # from (browser_timezone); or a time zone of its own
         "timezone": "browser",
         "browser_timezone": "",
+        # The Klipper console lines about sends: all, failures or none
+        "console": "all",
         "layers_complete": 2,
         # Print-by-object: "layer N complete" and "Print complete" for
         # each object, or once per print job
@@ -411,6 +442,14 @@ def _defaults(name: str) -> Dict[str, Any]:
         # layers before a pause in the file (row: upcoming_pause)
         "upcoming_pause_layers": 3,
         "report_interval": 30,  # minutes of print time between status reports
+        # Software updates: when to check (times, days, in the time zone
+        # above), whether to repeat what was already reported (changes:
+        # only when something new turns up; always), and the update
+        # manager entries left out (comma-separated)
+        "update_times": updmod.DEFAULT_TIMES,
+        "update_days": updmod.DEFAULT_DAYS,
+        "update_notify": updmod.DEFAULT_NOTIFY,
+        "update_ignore": "",
         "email_enabled": False,
         "webhook_enabled": False,
         "webhook_url": "",
@@ -933,6 +972,29 @@ def import_ini(settings_file: str, section: str,
 
 # ---- validation ----------------------------------------------------------
 
+def check_updates(s: Dict[str, Any]) -> None:
+    """The Software updates settings, checked and written one way."""
+    try:
+        s["update_times"] = updmod.times_text(
+            updmod.parse_times(s["update_times"]))
+    except ValueError as e:
+        raise ConfigError(f"Software updates: {e}", "update_times")
+    try:
+        s["update_days"] = updmod.days_text(
+            updmod.parse_days(s["update_days"]))
+    except ValueError as e:
+        raise ConfigError(f"Software updates: {e}", "update_days")
+    s["update_notify"] = s["update_notify"].lower() or updmod.DEFAULT_NOTIFY
+    if s["update_notify"] not in updmod.NOTIFY:
+        raise ConfigError("Software updates: notify on changes or always",
+                          "update_notify")
+    names = updmod.ignore_list(s["update_ignore"])
+    if any(not updmod.RX_ENTRY.fullmatch(n) for n in names):
+        raise ConfigError("Software updates: left out entries are update "
+                          "manager names, comma-separated", "update_ignore")
+    s["update_ignore"] = ", ".join(names)
+
+
 def validate(data: Dict[str, Any], current: Dict[str, Any],
              env: Optional[Env] = None) -> Dict[str, Any]:
     """Merge submitted JSON over current settings and validate."""
@@ -1043,6 +1105,7 @@ def validate(data: Dict[str, Any], current: Dict[str, Any],
     if bad:
         raise ConfigError("Telegram topics are IDs (numbers): change or "
                           "clear the topic of " + ", ".join(bad), "topic")
+    check_updates(s)
     if s["time_left"] == "first_layer":       # 0.3.1's name
         s["time_left"] = "slicer_first_layer"
     if s["time_left"] and env is not None and env.time_methods and \
@@ -1087,6 +1150,10 @@ def validate(data: Dict[str, Any], current: Dict[str, Any],
         raise ConfigError("Invalid camera")
     if s["layers_complete"] not in (1, 2, 3):
         raise ConfigError("Layer must be 1, 2 or 3", "layers_complete")
+    s["console"] = s["console"].lower() or "all"
+    if s["console"] not in CONSOLE_MODES:
+        raise ConfigError("Klipper console: all, failures or none",
+                          "console")
     for key in ("first_layer_objects", "complete_objects"):
         if s[key] not in ("each", "once"):
             raise ConfigError("When printing by object: once per object "
@@ -1611,7 +1678,7 @@ RESET_SECTIONS: Dict[str, Tuple[Tuple[str, ...], Tuple[str, ...]]] = {
     "push": (("push_enabled", "provider", "server", "topic", "auth",
               "username", "pushover_user", "pushover_device",
               "gotify_server", "telegram_chat", "discord_user",
-              "discord_mention"), ("secret",)),
+              "discord_mention", "discord_card"), ("secret",)),
     "email": (("email_enabled", "email_host", "email_port",
                "email_security", "email_username", "email_from",
                "email_to"), ("email_password",)),
@@ -1621,7 +1688,8 @@ RESET_SECTIONS: Dict[str, Tuple[Tuple[str, ...], Tuple[str, ...]]] = {
                "filament_low_percent", "filament_low_grams",
                "filament_unknown", "progress_marks", "time_left",
                "driver_temp", "bed_cool_temp", "upcoming_pause_layers",
-               "report_interval"), ()),
+               "report_interval", "update_times", "update_days",
+               "update_notify", "update_ignore"), ()),
     "custom": (("custom",), ()),
 }
 
@@ -1765,6 +1833,8 @@ ROW_OPTIONS: Dict[str, Tuple[str, ...]] = {
     "filament_low": ("filament_low_percent", "filament_low_grams"),
     "filament_short": ("filament_unknown",),
     "filament_change": ("filament_change_events",),
+    "updates": ("update_times", "update_days", "update_notify",
+                "update_ignore"),
 }
 ROW_KEYS = ("enabled", "priority", "email")
 # A notification's own topic is an address (on a public ntfy server,
@@ -2008,7 +2078,8 @@ def webhook_rows(s: Dict[str, Any], env: Env) -> List[str]:
     "event"), whatever the push and email choices."""
     if not webhook_configured(s):
         return []
-    return available_rows(env)
+    return [rid for rid in available_rows(env) if rid not in OPT_IN_ROWS
+            or s["rows"][rid]["enabled"] or s["rows"][rid]["email"]]
 
 
 def enabled_rows(s: Dict[str, Any], env: Env) -> List[str]:
@@ -2063,6 +2134,7 @@ def render_options(s: Dict[str, Any], env: Env) -> Dict[str, str]:
     if cam and cam.get("snapshot"):
         out["snapshot_url"] = cam["snapshot"]
     out["layers_complete"] = str(s["layers_complete"])
+    out["console"] = s["console"]
     out["complete_objects"] = s["complete_objects"]
     out["first_layer_objects"] = s["first_layer_objects"]
     if "filament_change" in rows:
@@ -2075,6 +2147,9 @@ def render_options(s: Dict[str, Any], env: Env) -> Dict[str, str]:
         out["upcoming_pause_layers"] = str(s["upcoming_pause_layers"])
     if "status_report" in rows:
         out["report_interval"] = str(s["report_interval"])
+    if "updates" in rows:
+        for key in ROW_OPTIONS["updates"]:
+            out[key] = s[key]
     tz = time_zone(s)
     if tz:
         out["timezone"] = tz
@@ -2085,6 +2160,9 @@ def render_options(s: Dict[str, Any], env: Env) -> Dict[str, str]:
         out["filament_low_percent"] = str(s["filament_low_percent"])
         out["filament_low_grams"] = str(s["filament_low_grams"])
         out["filament_unknown"] = "true" if s["filament_unknown"] else "false"
+    if push and s["provider"] in ("discord", "discord_dm") and \
+            s["discord_card"]:
+        out["discord_card"] = "true"
     # Links in the text: email and Telegram have no buttons
     text_links = email or (push and s["provider"] in (
         "gotify", "telegram", "discord", "discord_dm"))

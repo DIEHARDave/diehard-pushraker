@@ -82,6 +82,9 @@ class PushrakerCards:
     def __init__(self, config: Any) -> None:
         self.server = config.get_server()
         self.cards = config.getboolean("discord_cards", True)
+        # What the config asks for (cards turns off when pushraker has its
+        # own status card; pushraker_updates copies this into its setting)
+        self.configured = self.cards
         self.loop = self.server.get_event_loop().aioloop
         self.loop_thread = threading.get_ident()
         self._original = None
@@ -140,6 +143,15 @@ class PushrakerCards:
             if final:
                 logging.warning(f"{LOG} pushraker not found ({e}); Discord "
                                 "cards are off")
+            return
+        # pushraker 0.5+ builds the status card itself (its Status card
+        # setting, which diehard-pushraker_updates turns on once for users
+        # who had these cards): nothing to wrap, no second card
+        if callable(getattr(discord, "card_embed", None)):
+            if final:
+                logging.info(f"{LOG} pushraker has its own Discord status "
+                             "card; these cards are off")
+            self.cards = False
             return
         original = getattr(discord, "_payload", None)
         if original is None or getattr(original, "_kiln_card", False):

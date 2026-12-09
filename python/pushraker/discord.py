@@ -16,13 +16,26 @@
 # Each notification is one embed: the title, the text (Markdown), a colour
 # from the notification type, and the image inside the embed.
 #
+# With the status card on (discord_card), the component hands over the
+# printer's state for each message (hold_card) and the embed gets fields:
+#
+#   Status | Extruder | Bed
+#   Progress ██████░░░░ 60%                      (during a print)
+#   Print time | ETA | Layer
+#   File
+#   footer: the printer's name, and the time it was sent
+#
+# colored by the printer's state, and red for failures.
+#
 # This file may be distributed under the terms of the GNU GPLv3 license.
 
 from __future__ import annotations
 import json
 import logging
+import datetime
 import os
-from typing import Any, Dict, Optional, Tuple
+import threading
+from typing import Any, Dict, List, Optional, Tuple
 
 import requests
 from apprise.decorators import notify
@@ -40,8 +53,22 @@ TEXT_MAX = 4096
 CANNOT_DM = 50007
 UNKNOWN_WEBHOOK = 10015
 SUPPRESS_NOTIFICATIONS = 1 << 12
+FIELD_VALUE_MAX = 1024
+# The status card: each printer state's label and color
+CARD_STATES = {
+    "printing": ("🖨️ Printing", 0x00FF00),
+    "paused": ("⏸️ Paused", 0xF39C12),
+    "complete": ("✅ Complete", 0x00FF00),
+    "cancelled": ("🚫 Cancelled", 0x95A5A6),
+    "error": ("❌ Error", COLOURS["failure"]),
+    "standby": ("✅ Ready", 0x3498DB),
+}
 
 _dm_channels: Dict[Tuple[str, str], str] = {}
+# Status cards waiting to be sent, by the message's title: the component
+# sets one before Apprise sends and takes it back after
+_cards: Dict[str, Dict[str, Any]] = {}
+_cards_lock = threading.Lock()
 log = logging.getLogger("apprise")
 
 
@@ -105,10 +132,121 @@ def _post(url: str, headers: Dict[str, str], payload: Dict[str, Any],
             files={"files[0]": (name, f, mime)})
 
 
+def hold_card(title: str, card: Dict[str, Any]) -> None:
+    """The status card for the next message with this title."""
+    with _cards_lock:
+        _cards[title] = card
+
+
+def drop_card(title: str, card: Dict[str, Any]) -> None:
+    with _cards_lock:
+        if _cards.get(title) is card:
+            del _cards[title]
+
+
+def _held_card(title: str) -> Optional[Dict[str, Any]]:
+    """The card held for a title (Apprise may have shortened it)."""
+    with _cards_lock:
+        if title in _cards:
+            return _cards[title]
+        for full, card in _cards.items():
+            if title and (full.startswith(title) or title.startswith(full)):
+                return card
+    return None
+
+
+def _progress_bar(progress: float) -> str:
+    progress = min(max(progress, 0.), 1.)
+    filled = int(progress * 10)
+    return "%s %d%%" % ("█" * filled + "░" * (10 - filled),
+                        int(progress * 100))
+
+
+def _heater(value: Any) -> str:
+    """(temperature, target) as 205°C / 210°C; the target left out when
+    the heater is off."""
+    temp, target = value
+    if not target:
+        return "%d°C" % round(float(temp))
+    return "%d°C / %d°C" % (round(float(temp)), round(float(target)))
+
+
+def _drop_line(text: str, filename: str) -> str:
+    """The text without its file name line (the File field says it)."""
+    names = {filename, escape(filename)}
+    base = filename.rsplit("/", 1)[-1]
+    names |= {base, escape(base)}
+    lines = [ln for ln in text.split("\n") if ln.strip() not in names]
+    return "\n".join(lines).strip("\n")
+
+
+def card_embed(embed: Dict[str, Any], card: Dict[str, Any],
+               notify_type: str) -> None:
+    """Add the status card to an embed. `card` (from the component):
+    state, extruder and bed ((temperature, target)), progress (0..1),
+    print_time, eta (Unix time), layer, layers, total_time, file, name;
+    any may be missing."""
+    state = str(card.get("state") or "")
+    label, color = CARD_STATES.get(state, ("", None))
+    fields: List[Dict[str, Any]] = []
+    if label:
+        fields.append({"name": "Status", "value": label, "inline": True})
+    for key, name in (("extruder", "Extruder"), ("bed", "Bed")):
+        if card.get(key):
+            fields.append({"name": name, "value": _heater(card[key]),
+                           "inline": True})
+    file = str(card.get("file") or "")
+    if file and state in ("printing", "paused"):
+        if card.get("progress") is not None:
+            fields.append({"name": "Progress",
+                           "value": _progress_bar(float(card["progress"])),
+                           "inline": False})
+        if card.get("print_time"):
+            fields.append({"name": "Print time",
+                           "value": str(card["print_time"]), "inline": True})
+        if card.get("eta"):
+            # Discord shows <t:...> in each reader's own time zone
+            fields.append({"name": "ETA", "value": f"<t:{int(card['eta'])}:t>",
+                           "inline": True})
+        if card.get("layer") and card.get("layers"):
+            fields.append({"name": "Layer", "value": "%d / %d" % (
+                int(card["layer"]), int(card["layers"])), "inline": True})
+    elif file and state in ("complete", "cancelled", "error") \
+            and card.get("total_time"):
+        fields.append({"name": "Total time",
+                       "value": str(card["total_time"]), "inline": True})
+    if file and state in CARD_STATES and state != "standby":
+        fields.append({"name": "File", "value": escape(file)[:FIELD_VALUE_MAX],
+                       "inline": False})
+        embed["description"] = _drop_line(embed.get("description", ""),
+                                          file)
+    if fields:
+        embed["fields"] = fields
+    if notify_type == "failure":
+        embed["color"] = COLOURS["failure"]
+    elif color is not None:
+        embed["color"] = color
+    if card.get("name"):
+        embed["footer"] = {"text": str(card["name"])[:TITLE_MAX]}
+    embed["timestamp"] = datetime.datetime.now(
+        datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+    if not embed.get("description"):
+        embed.pop("description", None)
+
+
 def _payload(body: str, title: str, notify_type: Any, qsd: Dict[str, str],
              content: str = "") -> Dict[str, Any]:
     embed = {"title": title[:TITLE_MAX], "description": body[:TEXT_MAX],
              "color": COLOURS.get(str(notify_type), COLOURS["info"])}
+    card = _held_card(title)
+    if card:
+        try:
+            carded = dict(embed)
+            card_embed(carded, card, str(notify_type))
+            embed = carded
+        except Exception as e:
+            # The message goes out all the same, as the plain embed
+            log.warning("Discord: status card left out (%s)", e)
     payload: Dict[str, Any] = {"embeds": [embed]}
     if qsd.get("silent") == "yes":
         payload["flags"] = SUPPRESS_NOTIFICATIONS

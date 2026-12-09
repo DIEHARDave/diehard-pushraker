@@ -237,6 +237,17 @@ class FakePush:
 
 import asyncio  # noqa: E402
 
+# pushraker with its own status card (discord.card_embed): these cards
+# stand down, nothing is wrapped
+if callable(getattr(pr_discord, "card_embed", None)):
+    push = FakePush()
+    native = pushraker_cards.load_component(FakeMRConfig(FakeServer(push)))
+    asyncio.run(native.component_init())
+    check(pr_discord._payload is real_payload and not native.cards
+          and native.configured,
+          "pushraker's own status card: these cards stay off")
+# The cards themselves, as with a pushraker before its own status card
+_card_embed = pr_discord.__dict__.pop("card_embed", None)
 push = FakePush()
 cards = pushraker_cards.load_component(FakeMRConfig(FakeServer(push)))
 check(pr_discord._payload is not real_payload, "cards wrap discord._payload")
@@ -306,6 +317,8 @@ check(getattr(pr_discord._payload, "_kiln_card", False)
       and getattr(push._attempts, "_kiln_card", False),
       "wrapped at component_init once pushraker is importable")
 late.close()
+if _card_embed is not None:
+    pr_discord.card_embed = _card_embed
 
 # moonraker/components/pushraker_updates.py reads pushraker's destinations:
 # its rows, and the Discord URLs inside Apprise's plugin objects
@@ -317,79 +330,23 @@ check("self.rows = rows" in comp_src and
                 r"[^\n]*\n\s*ap: apprise\.Apprise", comp_src) is not None,
       "pushraker keeps rows of Destination(channel, ap, ...)")
 
-# pushraker.conf is kept in Moonraker's "config" root, not next to
-# moonraker.conf: Kiln OS runs Moonraker with -c /run/moonraker/
-# moonraker.conf, and /run is emptied at every boot. A file left in the
-# old place is copied over once.
+# pushraker.conf is kept in printer_data/config, not next to moonraker.conf:
+# Kiln OS runs Moonraker with -c /run/moonraker/moonraker.conf, and /run is
+# emptied at every boot. pushraker's own compat.config_dir does this (a
+# moonraker.conf outside the data path: <data path>/config).
 import shutil  # noqa: E402
 import tempfile  # noqa: E402
+from pushraker import compat as _compat  # noqa: E402
 
-_m = re.search(r"\n( +config_dir = compat\.config_dir\(app_args.*?"
-               r"\n +config_dir = root\n)", comp_src, re.S)
-check(_m is not None, "pushraker.conf location: config root block found")
-if _m:
-    import textwrap  # noqa: E402
-    from pushraker import settings as _cfgmod  # noqa: E402
-    from pushraker import compat as _compat  # noqa: E402
-    _block = textwrap.dedent(_m.group(1))
-
-    class _FM:
-        def __init__(self, root):
-            self.root = root
-
-        def get_directory(self, name):
-            return self.root if name == "config" else ""
-
-    class _Srv:
-        def __init__(self, root):
-            self.fm = _FM(root)
-
-        def lookup_component(self, name):
-            if name == "file_manager":
-                return self.fm
-            raise KeyError(name)
-
-    def _where(run_dir, root, data):
-        ns = {"os": os, "shutil": shutil, "cfgmod": _cfgmod, "compat": _compat,
-              "data_path": data,
-              "app_args": {"config_file":
-                           os.path.join(run_dir, "moonraker.conf")},
-              "self": types.SimpleNamespace(server=_Srv(root))}
-        exec(_block, ns)
-        return ns["config_dir"]
-
-    _tmp = tempfile.mkdtemp()
-    try:
-        _run = os.path.join(_tmp, "run")
-        _data = os.path.join(_tmp, "printer_data")
-        _cfg = os.path.join(_data, "config")
-        # moonraker.conf in a folder of printer_data other than the
-        # config root: pushraker itself would keep pushraker.conf there
-        _old = os.path.join(_data, "moonraker")
-        os.makedirs(_run)
-        os.makedirs(_cfg)
-        os.makedirs(_old)
-        check(_where(_run, _cfg, _data) == _cfg,
-              "Kiln: pushraker.conf in the config root, not /run/moonraker")
-        with open(os.path.join(_old, "pushraker.conf"), "w") as f:
-            f.write("[pushraker]\nprovider: discord\n")
-        check(_where(_old, _cfg, _data) == _cfg,
-              "moonraker.conf beside the config root: config root")
-        with open(os.path.join(_cfg, "pushraker.conf")) as f:
-            check("discord" in f.read(),
-                  "a pushraker.conf left beside moonraker.conf is copied over")
-        with open(os.path.join(_old, "pushraker.conf"), "w") as f:
-            f.write("[pushraker]\nprovider: ntfy\n")
-        _where(_old, _cfg, _data)
-        with open(os.path.join(_cfg, "pushraker.conf")) as f:
-            check("discord" in f.read(),
-                  "one in the config root is never overwritten")
-        check(_where(_cfg, _cfg, _data) == _cfg,
-              "Zmod/T1 (moonraker.conf in the config root): unchanged")
-        check(_where(_run, "", _data) == os.path.join(_data, "config"),
-              "no file_manager config root: pushraker's own choice")
-    finally:
-        shutil.rmtree(_tmp, ignore_errors=True)
+_tmp = tempfile.mkdtemp()
+try:
+    _data = os.path.join(_tmp, "printer_data")
+    check(_compat.config_dir(
+              {"config_file": "/run/moonraker/moonraker.conf"}, _data)
+          == os.path.join(_data, "config"),
+          "Kiln: pushraker.conf in printer_data/config, not /run/moonraker")
+finally:
+    shutil.rmtree(_tmp, ignore_errors=True)
 
 import apprise  # noqa: E402
 

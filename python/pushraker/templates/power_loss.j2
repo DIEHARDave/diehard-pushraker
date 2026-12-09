@@ -1,4 +1,9 @@
 {% if event.file %}
 {{ event.file }}
 {% endif %}
+{# Zmod, Kiln OS, the FLSUN T1: event.resume says how to resume there #}
+{% if event.resume %}
+Print interrupted by power loss or a crash{% if event.z %} at Z {{ event.z }} mm{% endif %}{% if event.duration %} after {{ event.duration }}{% endif %}. {{ event.resume }} Don't move the bed or the toolhead first.
+{% else %}
 Print interrupted by power loss. Resume is available on the touchscreen.
+{% endif %}

@@ -10,6 +10,11 @@
 --                  server.pushraker.get_config / post_config, which merge
 --                  a partial update ({rows = {<id> = {enabled, priority,
 --                  email}}}) over the stored settings.
+--                  With a pushraker that has the add-ons itself
+--                  (addons.native), they are rows of this tab like the
+--                  others, and Add-ons keeps only their settings
+--                  (console, Discord status card, update notice), saved
+--                  through server.pushraker.post_config.
 --   Add-ons        diehard-pushraker's own notices (printer on, Klipper
 --                  restarted, print interrupted, AFC), what pushraker prints
 --                  in the Klipper console, and the software update checks.
@@ -133,7 +138,18 @@ end
 
 local function fill_addons()
     local rows = {}
-    if addons then
+    if addons and addons.native and cfg then
+        -- pushraker has the add-on notices itself now (they are in the
+        -- Notifications tab); what is left here are its settings for them
+        rows[#rows + 1] = {key = "n_console", "Klipper console after a send", label_of(CONSOLE, cfg.console or "all")}
+        if cfg.provider == "discord" or cfg.provider == "discord_dm" then
+            rows[#rows + 1] = {key = "n_card", "Discord status card", on_off(cfg.discord_card)}
+        end
+        local upd = (cfg.rows or {}).updates
+        if upd and upd.enabled then
+            rows[#rows + 1] = {key = "n_upd_notify", "Software updates notice", label_of(NOTIFY, cfg.update_notify or "changes")}
+        end
+    elseif addons then
         local avail = {}
         for _, rid in ipairs(addons.available or {}) do avail[rid] = true end
         for _, a in ipairs(ADDONS) do
@@ -201,7 +217,7 @@ local function load()
     local a = rpc("server.pushraker_addons.get_power")
     addons = type(a) == "table" and a or nil
     local u = rpc("server.pushraker_updates.get_settings")
-    updates = (type(u) == "table" and type(u.settings) == "table") and u.settings or nil
+    updates = (type(u) == "table" and type(u.settings) == "table" and not u.native) and u.settings or nil
     fill()
     s_status:set("Tap a row to change it.")
     return true
@@ -319,7 +335,31 @@ function open_event(id)
 end
 
 function open_addon(key)
-    if key == "console" and addons then
+    if key == "n_console" and cfg then
+        open_chooser({
+            title = "Klipper console",
+            text = "What pushraker prints in the Klipper console after it sends a notification.",
+            options = CONSOLE,
+            current = cfg.console or "all",
+            apply = function(v) save_config({console = v}) end,
+        })
+    elseif key == "n_card" and cfg then
+        open_chooser({
+            title = "Discord status card",
+            text = "Each Discord message also shows the printer's state, temperatures, progress and time left.",
+            options = on_off_options(),
+            current = cfg.discord_card and "on" or "off",
+            apply = function(v) save_config({discord_card = v == "on"}) end,
+        })
+    elseif key == "n_upd_notify" and cfg then
+        open_chooser({
+            title = "Software updates notice",
+            text = "When a scheduled check sends the Software updates notice.",
+            options = NOTIFY,
+            current = cfg.update_notify or "changes",
+            apply = function(v) save_config({update_notify = v}) end,
+        })
+    elseif key == "console" and addons then
         open_chooser({
             title = "Klipper console",
             text = "What pushraker prints in the Klipper console after it sends a notification.",

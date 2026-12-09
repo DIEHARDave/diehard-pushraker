@@ -1189,6 +1189,89 @@ if cfgmod is not None:
           "pushraker turned off: nothing")
     run(c.close())
 
+# A pushraker with the add-ons itself (the vendored test build): this
+# plugin sends nothing of its own, and copies its saved choices once into
+# pushraker.conf
+if cfgmod is not None and "printer_on" in pu.native_rows():
+    class PushNative:
+        name = "AD5X-2"
+        tz = utc
+        web_ui_url = ""
+        rows = {}
+        store = object()
+
+        def __init__(self):
+            self.settings = {"console": "all", "discord_card": False}
+            self.saved = []
+            self.console_lines = []
+
+        def _console(self, line):
+            self.console_lines.append(line)
+
+        async def _save(self, data):
+            self.saved.append(data)
+            return []
+
+    c, sv, _, data = make({}, {}, data=tempfile.mkdtemp())
+    pn = PushNative()
+    sv.comps["pushraker"] = pn
+    sv.comps["klippy_apis"] = Kapis(
+        ["AFC", "AFC_lane lane1", "print_stats"], {})
+    sv.comps["pushraker_cards"] = types.SimpleNamespace(configured=True)
+    c.power["klipper_restart"] = {"push": True, "email": False}
+    c.power["afc_backup"] = {"push": False, "email": True}
+    c.console = "failures"
+    c._hook_console()
+    check(pn._console.__func__ is PushNative._console,
+          "native: pushraker's own console setting, no wrapper")
+    res = run(sv.endpoints["/server/pushraker_addons/power"](Req("GET")))
+    check(res.get("native") and res["available"] == [],
+          "native: the page's add-on rows are pushraker's own")
+    run(sv.events["server:klippy_ready"]())
+    run(settle())
+    got = pn.saved[0] if pn.saved else {}
+    rows = got.get("rows") or {}
+    check(rows.get("printer_on") == {"enabled": True, "email": False,
+                                     "priority": "high"}
+          and rows.get("klipper_restart") == {"enabled": True,
+                                              "email": False}
+          and rows.get("spool_switch") == {"enabled": False, "email": True}
+          and rows.get("power_loss", {}).get("priority") == "max"
+          and rows.get("filament_change", {}).get("enabled")
+          and rows.get("slot_empty", {}).get("enabled"),
+          f"native: power and AFC choices copied into pushraker's rows "
+          f"({rows})")
+    check(got.get("console") == "failures" and got.get("discord_card") is True,
+          f"native: console and Discord card copied ({got})")
+    check(rows.get("updates") == {"enabled": True}
+          and got.get("update_times") == "09:00"
+          and got.get("update_notify") == "changes",
+          f"native: update checks copied ({got})")
+    check(c.state.get("native_migrated") == pu.NATIVE_MIGRATION,
+          "native: copied once (remembered)")
+    run(sv.events["server:klippy_ready"]())
+    run(settle())
+    check(len(pn.saved) == 1, "native: not copied again")
+    try:
+        run(sv.endpoints["/server/pushraker_updates/settings"](
+            Req("POST", {"notify": "always"})))
+        refused = False
+    except ServerError:
+        refused = True
+    view = run(sv.endpoints["/server/pushraker_updates/settings"](Req("GET")))
+    check(refused and view.get("native"),
+          "native: this plugin's update settings are left alone")
+    # No AFC on the printer: the AFC rows aren't touched
+    c2, sv2, _, _ = make({}, {}, data=tempfile.mkdtemp())
+    pn2 = PushNative()
+    sv2.comps["pushraker"] = pn2
+    sv2.comps["klippy_apis"] = Kapis(["print_stats"], {})
+    run(c2._migrate_native())
+    rows2 = (pn2.saved[0] if pn2.saved else {}).get("rows") or {}
+    check("printer_on" in rows2 and "filament_change" not in rows2
+          and "slot_empty" not in rows2,
+          f"native, no AFC: AFC rows left as they are ({sorted(rows2)})")
+
 for c in made:
     run(c.close())
 run(settle())

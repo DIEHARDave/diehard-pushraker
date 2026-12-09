@@ -5,3 +5,7 @@
 Pause{% if job.pauses.count > 1 %} {{ event.pause.number }} of {{ job.pauses.count }}{% endif %}{% if event.pause.layer %} at layer {{ event.pause.layer }}{% endif %}{% if event.pause.kind == "filament change" %} for a filament change{% endif %}, as planned in the print job.{% if event.pause.message %} "{{ event.pause.message }}"{% endif %}
 Waiting for you to resume…
 {% endif %}
+{# Any other pause: why, when something says so (a macro, a runout sensor, AFC, a Klipper error) #}
+{% if not event.planned and event.reason %}
+Why: {{ event.reason }}{% if event.reason_detail %} ({{ event.reason_detail }}){% endif %}.
+{% endif %}

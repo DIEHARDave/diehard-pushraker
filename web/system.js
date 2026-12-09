@@ -296,8 +296,10 @@
             // an older component: no Power rows
             api("/server/pushraker_addons/power").catch(() => null),
         ]);
-        data = d;
-        power = p;
+        // pushraker has these itself now (its own rows, Klipper console
+        // and Software updates): nothing to add to its page
+        data = d && d.native ? null : d;
+        power = p && p.native ? null : p;
         render();
     }
 

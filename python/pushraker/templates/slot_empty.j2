@@ -1,4 +1,9 @@
 {{ event.file }}
+{# event.afc: an AFC lane ran out with no backup lane set up (AFC pauses the print job) #}
+{% if event.afc %}
+{{ event.slot.label }}{% if event.slot.name %} ({{ event.slot.name }}){% endif %} has run out.
+No backup lane is set up, so AFC paused the print job: load the next spool and resume.
+{% else %}
 {{ event.slot.label }} ({{ event.slot.name }}), feeding {{ event.extruder|toolhead("Toolhead #") }}, has run out. {{ event.extruder|toolhead("Toolhead #") }} is printing what is left in the filament path.
 {# multiACE: the slots Quad Replenish would load next, or why there are none #}
 {% if event.next %}
@@ -10,4 +15,5 @@ Quad Replenish is on.
 No matching slot on {{ event.quad_replenish.where }}: the print job will pause when {{ event.extruder|toolhead("Toolhead #") }} runs out.
 {% elif event.quad_replenish %}
 Quad Replenish is off: the print job will pause when {{ event.extruder|toolhead("Toolhead #") }} runs out.
+{% endif %}
 {% endif %}

@@ -104,10 +104,12 @@ from . import discover
 from . import thumbs
 from . import gmeta
 from . import preprint
+from . import updates as updmod
 from .compat import JobEvent
 from . import settings as cfgmod
 from . import values as pvalues
 from . import printers
+from .printers import recovery
 from . import templating as tp
 from . import engine as jj
 from . import defaults as dflt
@@ -145,6 +147,8 @@ ROW_IDS = (
     "macro_min", "macro_low", "macro_default", "macro_high", "macro_max",
     "error", "warning", "shutdown", "power_loss", "driver_hot",
     "filament_short", "filament_low", "spool_switch", "slot_empty",
+    "printer_on", "klipper_restart",
+    "updates",
 )
 SPOOLMAN_ROWS = ("filament_short", "filament_low", "spool_switch")
 DATA_QUERY_TIMEOUT = 5.
@@ -232,8 +236,12 @@ TITLES = {
     "shutdown": "🛑 {name} Error: shutdown",
     "power_loss": "🔌 {name} power loss",
     "driver_hot": "🌡️ {name} driver running hot",
+    "printer_on": "🟢 {name} is on",
+    "klipper_restart": "🔄 {name} Klipper restarted",
+    "updates": "⬆️ {name} software updates",
     "bed_cooled": "🛏️ {name} bed cooled to {limit} °C",
     "filament_loaded": "🧵 {name} filament loaded",
+    "filament_loaded_unknown": "🧵 {name} unknown spool loaded",
     "filament_unloaded": "🧵 {name} filament unloaded",
     "filament_short": "🧵 {name} not enough filament",
     "filament_close": "🧵 {name} filament may be insufficient",
@@ -243,6 +251,7 @@ TITLES = {
     "filament_lows": "🧵 {name} spools running low on {n} toolheads",
     "spool_switch": "🔄 {name} switched to backup spool",
     "slot_empty": "🧵 {name} spool in ACE slot ran out",
+    "lane_empty": "🧵 {name} spool in AFC lane ran out",
 }
 IMAGE_KINDS = ("render", "snapshot", "spool", "none")
 # machine_state_manager.main_state values of the manual calibrations run
@@ -289,6 +298,12 @@ CHAMBER_WAIT_MIN = 30.
 DRAGONBREATH = "dragonbreath"
 # The settings file is re-read this often for edits made by hand
 SETTINGS_POLL = 20.
+# Software updates: the schedule is looked at again at least this often
+# (settings and the time zone may change, the clock may jump after boot)
+UPDATE_WAKE = 300.
+# ...and a check that comes due while printing waits this long and tries
+# again (Moonraker doesn't look for updates during a print job)
+UPDATE_BUSY_RETRY = 900.
 # The Klipper macro holding what the print hooks do (klipper/pushraker.cfg)
 HOOKS_MACRO = "_NTFY_HOOKS"
 ORDINALS = {1: "1st", 2: "2nd", 3: "3rd"}
@@ -312,10 +327,31 @@ ACE_OBJECT = "ace"
 ACE_FIELDS = ["head_source", "aces", "mode", "head_ace",
               "quad_replenish", "quad_first", "swap_in_progress"]
 ACE_REFILL_WAIT = 180.
+# AFC (AFC-Klipper-Add-On): the AFC object's loaded lane and its last
+# message, and each lane's (printers.AFC_LANE_PREFIXES). A backup lane
+# taking over (infinite spool) shows as its status; a lane running out
+# with no backup set up only as AFC's message, and AFC pauses the job
+AFC_OBJECT = "AFC"
+AFC_FIELDS = ["current_load", "message"]
+AFC_LANE_FIELDS = ["status", "map", "extruder", "material", "color",
+                   "spool_id", "weight"]
+AFC_INFINITE = "Infinite Runout"
+RE_AFC_RUNOUT = re.compile(
+    r"(?:Runout triggered|Minimum weight threshold reached) for lane "
+    r"(\S+) and runout lane is not setup")
 MACRO_PREFIX = "notify "
 # RESPOND PREFIX=notify_custom MSG=pushraker.<name>: send a custom
 # notification; MSG="pushraker.<name> <Jinja added at the end>"
 CUSTOM_PREFIX = "notify_custom "
+# RESPOND PREFIX=notify_pause MSG="<why>" (or _NTFY_PAUSE_REASON MSG=...,
+# pushraker.cfg), just before a macro pauses the print job: why, for the
+# Print paused notification. Used once, by a pause within this long
+PAUSE_PREFIX = "notify_pause "
+PAUSE_REASON_WAIT = 60.
+# A Klipper error ("!! ...") this recent explains a pause
+PAUSE_CONSOLE_WAIT = 10.
+PAUSE_REASON_MAX = 200
+RUNOUT_SENSORS = ("filament_switch_sensor ", "filament_motion_sensor ")
 # (the pushraker. keeps a plain word from setting one off by chance)
 CUSTOM_CALL = "pushraker."
 RX_CUSTOM_CALL = re.compile(r"pushraker\.([A-Za-z0-9_]+)(?:\s+(.*))?",
@@ -363,6 +399,11 @@ NOTIFY_TYPES = {"complete": "success", "object_complete": "success",
                 "file_pause": "warning",
                 "filament_low": "warning", "spool_switch": "warning",
                 "slot_empty": "warning"}
+# The Discord status card's state for the notifications that report one
+# before Klipper shows it (the print-end hooks run while it says printing)
+CARD_ROW_STATE = {"complete": "complete", "cancelled": "cancelled",
+                  "error": "error", "shutdown": "error",
+                  "paused": "paused", "file_pause": "paused"}
 FILE_CAP = 30
 # Emails about one print go in one thread (see _email_prepare). Faults
 # join it while printing and this long after the print ended.
@@ -425,6 +466,11 @@ SEND_CONNECT_TIMEOUT = 10.
 # (power_loss_env_paths: printers.py)
 PL_WAIT_TIME = 60.
 BOOT_WINDOW = 600.
+# Printer on: Klipper's first ready this long after boot at most counts as
+# the printer being switched on (BOOT_WINDOW); the boot's ID makes it once
+# per boot, also when Moonraker restarts soon after (the tests swap both)
+UPTIME_PATH = "/proc/uptime"
+BOOT_ID_PATH = "/proc/sys/kernel/random/boot_id"
 # After boot the camera service may still be starting: the power-loss
 # snapshot is retried this long before sending without it.
 PL_CAMERA_WAIT = 45.
@@ -467,6 +513,12 @@ RX_SLICED = re.compile(rb"^; *generated by .*? on (\d{4}-\d{2}-\d{2}) at "
                        rb"(\d{1,2}:\d{2}(?::\d{2})?)( UTC)?", re.M | re.I)
 HEADER_HEAD = 16384
 RX_OBJECT_NAME = re.compile(r"^(.*?)_id_(\d+)_copy_(\d+)$")
+
+
+def uptime_text(seconds: float) -> str:
+    """How long ago the printer booted: "45 s", "2 min 5 s"."""
+    t = max(0, int(seconds))
+    return f"{t // 60} min {t % 60} s" if t >= 60 else f"{t} s"
 
 
 def shown(filename: str) -> str:
@@ -976,25 +1028,10 @@ class PushNotifications:
             "~/printer_data")
         # printer_data/config, also when moonraker.conf lives elsewhere
         config_dir = compat.config_dir(app_args, data_path)
-        # pushraker.conf goes in Moonraker's "config" root (what Mainsail
-        # and Fluidd show), which isn't always where moonraker.conf is:
-        # Kiln OS starts Moonraker with -c /run/moonraker/moonraker.conf,
-        # and /run is emptied at every boot
-        try:
-            root = self.server.lookup_component("file_manager") \
-                .get_directory("config")
-        except Exception:
-            root = ""
-        if root and os.path.realpath(root) != os.path.realpath(config_dir):
-            old = os.path.join(config_dir, cfgmod.CONF_NAME)
-            new = os.path.join(root, cfgmod.CONF_NAME)
-            if os.path.isfile(old) and not os.path.exists(new):
-                try:
-                    shutil.copy2(old, new)
-                except OSError:
-                    pass
-            config_dir = root
         self._low_path = os.path.join(data_path, ".pushraker.json")
+        # Software updates: what the last check reported (notify: changes)
+        self._updates_path = os.path.join(data_path, "pushraker",
+                                          "updates.json")
         # CodeMirror, when installed: <data>/pushraker/codemirror/
         self._cm_dir = os.path.join(data_path, "pushraker", "codemirror")
         # Thumbnails read from G-code headers Moonraker didn't parse
@@ -1066,7 +1103,9 @@ class PushNotifications:
                         ("codemirror", ["GET", "POST"], self._ep_codemirror),
                         ("codemirror_js", ["GET"], self._ep_codemirror_js),
                         ("status", ["GET"], self._ep_status),
-                        ("backup", ["POST"], self._ep_backup)):
+                        ("backup", ["POST"], self._ep_backup),
+                        ("updates_check", ["POST"],
+                         self._ep_updates_check)):
                     try:
                         self.server.register_endpoint(
                             f"{base}/{path}", methods, handler)
@@ -1083,6 +1122,7 @@ class PushNotifications:
                 logging.error("[pushraker] page endpoint: %s", e)
             self._spawn(self._watch_settings())
             self._spawn(self._custom_watch())
+            self._spawn(self._update_watch())
             self._spawn(self._cm_follow())
             self._retire()
 
@@ -1116,8 +1156,10 @@ class PushNotifications:
                     "timezone", "min_level", "settle_time", "repeat_interval",
                     "spoolman_url", "filament_low_percent",
                     "filament_low_grams", "filament_unknown", "driver_temp",
+                    "discord_card",
                     "web_ui_url", "camera_url", "macro_priority",
-                    "error_index_url"):
+                    "error_index_url", "console", "update_times",
+                    "update_days", "update_notify", "update_ignore"):
             v = config.get(key, None)
             if v is not None:
                 out[key] = str(v)
@@ -1192,6 +1234,8 @@ class PushNotifications:
         self.layers_complete: int = int(num("layers_complete", 2, 1, 3))
         # Print-by-object: "layer N complete" for each object, or once
         self.first_layer_objects: str = get("first_layer_objects", "each")
+        # The Klipper console lines about sends: all, failures or none
+        self.console_mode: str = get("console", "all")
         # Print-by-object: Print complete for each object, or once
         self.complete_objects: str = get("complete_objects", "each")
         # A row's push address at another priority, for a template that
@@ -1228,6 +1272,10 @@ class PushNotifications:
         # ("amount unknown"); off for people who don't track weights
         self.filament_unknown: bool = get(
             "filament_unknown", "true").strip().lower() in ("true", "1", "yes")
+        # Discord: the printer's state as fields under the text (status,
+        # temperatures, progress, ETA, layer, file)
+        self.discord_card: bool = get(
+            "discord_card", "false").strip().lower() in ("true", "1", "yes")
         # The option is driver_temp: driver_hot is the row
         self.driver_hot: float = num(
             "driver_temp", DRIVER_HOT_DEFAULT, 40., 150.)
@@ -1247,6 +1295,25 @@ class PushNotifications:
         self.macro_priority: str = get("macro_priority", "default")
         # Time-left method: "" means the printer's default
         self.time_left_method: str = get("time_left", "")
+        # Software updates: when to check, notify on changes or always,
+        # the update manager entries left out. A hand edit that can't be
+        # read falls back to the default, with a warning.
+        try:
+            self.update_times = updmod.parse_times(
+                get("update_times", updmod.DEFAULT_TIMES))
+        except ValueError as e:
+            logging.warning("[pushraker] update_times: %s", e)
+            self.update_times = updmod.parse_times(updmod.DEFAULT_TIMES)
+        try:
+            self.update_days = updmod.parse_days(
+                get("update_days", updmod.DEFAULT_DAYS))
+        except ValueError as e:
+            logging.warning("[pushraker] update_days: %s", e)
+            self.update_days = updmod.parse_days(updmod.DEFAULT_DAYS)
+        notify = get("update_notify", updmod.DEFAULT_NOTIFY).strip().lower()
+        self.update_notify = notify if notify in updmod.NOTIFY \
+            else updmod.DEFAULT_NOTIFY
+        self.update_ignore = updmod.ignore_list(get("update_ignore", ""))
         logging.info("[pushraker] enabled: %s", ", ".join(
             f"{rid} ({'+'.join(d.channel for d in dests)})"
             for rid, (_, dests) in self.rows.items()) or "none")
@@ -1284,6 +1351,13 @@ class PushNotifications:
         self._custom_state: Dict[str, bool] = {}
         # job.pause: the pause now (planned in the file or not)
         self._pause_now: Optional[Dict[str, Any]] = None
+        # Why the print job paused: what a macro said (notify_pause), the
+        # recent console errors, the runout sensors and AFC
+        self._pause_said: Optional[Tuple[float, str]] = None
+        self._console_errors: Deque[Tuple[float, str]] = \
+            collections.deque(maxlen=5)
+        self._runout_sensors: List[str] = []
+        self._afc_on = False
         self._filament_job = 0      # bumped per job; stops an old watcher
         # Print jobs started: "once per print job" (the time after a print
         # job ends still counts as that job)
@@ -1316,6 +1390,8 @@ class PushNotifications:
         self._pl_file = ""       # file of the print a power loss stopped
         # Spools already reported as running low (spool id -> time)
         self._low_sent: Optional[Dict[str, float]] = None
+        # The boot that had its Printer on notification (its boot ID)
+        self._boot_seen = ""
         self._tasks: Set[asyncio.Task] = set()
         # Faults already reported: key -> monotonic time
         self._faults_sent: Dict[FaultKey, float] = {}
@@ -1415,6 +1491,13 @@ class PushNotifications:
         self._ace_src: Dict[str, Any] = {}
         self._ace_runouts: Set[int] = set()
         self._slot_empty_sent: Set[Tuple[int, int]] = set()
+        # AFC (see _track_afc): its lane objects, found at klippy_ready;
+        # what was last seen of each lane, the loaded lane and AFC's
+        # message (the changes are what is reported)
+        self._afc_lanes: List[str] = []
+        self._afc_seen: Dict[str, Dict[str, Any]] = {}
+        self._afc_load: Optional[str] = None
+        self._afc_msg = ""
         self._cal_action: Optional[int] = None   # its last action_code
         self._cal_hold = 0                       # bumps on every action change
 
@@ -1522,7 +1605,8 @@ class PushNotifications:
                           name=self.store.default_name if self.store
                           else self.name,
                           rows_unavailable=self.printer.rows_unavailable,
-                          rows_missing=self.printer.missing_rows(),
+                          rows_missing=self.printer.missing_rows()
+                          | self._missing_services(),
                           ntfy_token=ntfy is None or ntfy.apprise_has_token(),
                           # The profile's own (the U1) or stock Klipper's
                           # (printers.Printer.generic_preprint: the Hi)
@@ -3528,7 +3612,25 @@ class PushNotifications:
         if key == "cancelled":
             return {"kind": "cancelled", "file": file}
         if key == "power_loss":
+            if self.printer.recovery:
+                # Zmod, Kiln OS, the FLSUN T1: their own recovery
+                return {"file": file, "z": "12.40", "duration": "1h 05m",
+                        "resume": recovery.RESUME[self.printer.recovery]}
             return {"file": file}
+        if key == "printer_on":
+            return {"uptime": "1 min 12 s"}
+        if key == "updates":
+            return {"count": 2, "updates": [
+                {"name": "klipper", "kind": "git_repo",
+                 "text": "v0.13.0-120 → v0.13.0-131 (+11 commits)",
+                 "version": "v0.13.0-120", "remote": "v0.13.0-131"},
+                {"name": "moonraker", "kind": "git_repo",
+                 "text": "v0.9.3-40 → v0.9.3-44 (+4 commits)",
+                 "version": "v0.9.3-40", "remote": "v0.9.3-44"}],
+                "problems": [
+                {"name": "mainsail", "kind": "web",
+                 "text": "v2.14.0 → v2.15.0", "version": "v2.14.0",
+                 "remote": "v2.15.0", "why": "has local changes"}]}
         if key == "resumed":
             return {"recovered": False}
         if key == "first_layer":
@@ -3536,7 +3638,9 @@ class PushNotifications:
         if key == "progress":
             return {"progress": 50}
         if key == "paused":
-            return {"planned": False}
+            return {"planned": False, "reason": "Filament ran out",
+                    "reason_source": "runout_sensor",
+                    "reason_detail": "filament_sensor"}
         if key == "upcoming_pause":
             return {"layer": 39, "layers_left": 3, "layers_before": 3,
                     "pause": {"number": 1, "layer": 42}}
@@ -3578,7 +3682,7 @@ class PushNotifications:
         if key == "spool_switch":
             f_name, f_sid, _r, _c = SAMPLE_SPOOLS[1]
             t_name, t_sid, t_rem, _c = SAMPLE_SPOOLS[3]
-            return {"ace": False, "file": file,
+            return {"ace": False, "afc": False, "file": file,
                     "from": {"label": self._desc(1, f_name, f_sid),
                              "extruder": self._ext_name(1), "name": f_name,
                              "spool_id": f_sid},
@@ -3586,7 +3690,8 @@ class PushNotifications:
                            "extruder": self._ext_name(3), "name": t_name,
                            "spool_id": t_sid, "grams_left": t_rem}}
         if key == "slot_empty":
-            return {"file": file, "extruder": self._ext_name(1),
+            return {"afc": False, "file": file,
+                    "extruder": self._ext_name(1),
                     "slot": {"label": "ACE 1 slot 2",
                              "name": "Elegoo PETG HF Black"},
                     "next": [{"label": "ACE 1 slot 4 (Elegoo PETG HF "
@@ -4473,11 +4578,17 @@ class PushNotifications:
         (shared by destinations). Each outcome goes in `report`, for the
         console."""
         ok = True
+        card = None
+        if dest.channel == "discord" and self.discord_card and \
+                discord is not None:
+            card = await self._discord_card(rid)
         for shown_title, body, path in msgs:
             title, body, headers = self._prepare(rid, dest, shown_title,
                                                  body, path)
             result: Dict[str, Any] = dict(title=shown_title,
                                           channel=dest.channel)
+            if card:
+                discord.hold_card(title, card)
             try:
                 ok = await self._attempts(rid, dest, t, title, body, headers,
                                           path, result) and ok
@@ -4490,13 +4601,63 @@ class PushNotifications:
                 if report is not None:
                     report.append(result)
                 raise
+            finally:
+                if card:
+                    discord.drop_card(title, card)
             if report is not None:
                 report.append(result)
         return ok
 
+    async def _discord_card(self, rid: str) -> Optional[Dict[str, Any]]:
+        """The printer's state for the Discord status card (see
+        discord.card_embed); None when it can't be read. A notification
+        that means a state Klipper may not show yet (complete, cancelled,
+        paused, an error) sets it."""
+        try:
+            ps = self._status["print_stats"]
+            state = CARD_ROW_STATE.get(rid) or str(ps.get("state") or "")
+            ext = str(self._status["toolhead"].get("extruder")
+                      or "extruder")
+            got = await self._query({ext: ["temperature", "target"],
+                                     "heater_bed": ["temperature",
+                                                    "target"]})
+            card: Dict[str, Any] = {"state": state, "name": self.name}
+            for key, obj in (("extruder", ext), ("bed", "heater_bed")):
+                h = got.get(obj) or {}
+                if h.get("temperature") is not None:
+                    card[key] = (float(h["temperature"]),
+                                 float(h.get("target") or 0.))
+            filename = self._job_filename or str(ps.get("filename") or "")
+            if not filename:
+                return card
+            card["file"] = shown(filename)
+            if state in ("printing", "paused"):
+                pd = float(ps.get("print_duration") or 0.)
+                card["progress"] = self._progress()
+                card["print_time"] = format_duration(pd)
+                left = self._left_seconds(self._time_method())
+                if left is not None:
+                    card["eta"] = time.time() + max(0., left)
+                info = ps.get("info") or {}
+                card["layer"] = info.get("current_layer")
+                card["layers"] = info.get("total_layer")
+            total = float(ps.get("total_duration") or 0.)
+            if total:
+                card["total_time"] = format_duration(total)
+            return card
+        except Exception as e:
+            logging.warning("[pushraker] Discord status card: %s", e)
+            return None
+
     # -- console --
 
     def _console(self, line: str) -> None:
+        # The console setting: every line, only the failures ("!!"), or
+        # none
+        mode = getattr(self, "console_mode", "all")
+        if mode == "none" or (mode == "failures"
+                              and not line.startswith("!!")):
+            return
         # pushraker's own line: not a console message to evaluate custom
         # notifications at (one sent at every line would answer itself)
         self._own_lines.append(line)
@@ -4949,9 +5110,7 @@ class PushNotifications:
             elif "paused" in self.rows and self._job_pauses:
                 self._spawn(self._file_pause_alert(filename))
             else:
-                self._spawn(self._send(
-                    "paused", self._title("paused"), shown(filename),
-                    delay=PAUSE_SNAPSHOT_DELAY, event={"planned": False}))
+                self._spawn(self._unplanned_pause(filename))
         elif job_event == JobEvent.RESUMED:
             self._pause_now = None
             self._driver_hot_sent = False   # a hot driver may warn again
@@ -5337,8 +5496,15 @@ class PushNotifications:
             if line in self._own_lines:
                 self._own_lines.remove(line)
             elif line.strip() and not line.startswith(
-                    (CUSTOM_PREFIX, MACRO_PREFIX)):
+                    (CUSTOM_PREFIX, MACRO_PREFIX, PAUSE_PREFIX)):
                 self._custom_fire("console", {"message": line.strip()})
+                if line.startswith("!! "):
+                    self._console_errors.append(
+                        (time.monotonic(), line[3:].strip()))
+            if line.startswith(PAUSE_PREFIX):
+                why = line[len(PAUSE_PREFIX):].strip()
+                self._pause_said = (time.monotonic(), why) if why else None
+                continue
             if line.startswith(CUSTOM_PREFIX):
                 rest = line[len(CUSTOM_PREFIX):].strip()
                 m = RX_CUSTOM_CALL.fullmatch(rest)
@@ -6062,6 +6228,10 @@ class PushNotifications:
         if self._exist_seen[ch] == now:
             return      # already reported (e.g. the same change twice)
         self._exist_seen[ch] = now
+        if self._has_feeder(ch):
+            # The sensor is at the feeder's inlet: its feeder says when
+            # the filament is loaded into the extruder, or unloaded
+            return
         await self._report_filament_change(ch, now)
 
     def _track_feed(self, obj: str, values: Dict[str, Any]) -> None:
@@ -6077,11 +6247,21 @@ class PushNotifications:
             if was is None or was == state:
                 continue        # the first look only learns the state
             logging.info("[pushraker] %s %s: %s -> %s", obj, key, was, state)
-            if state == "unload_finish":
+            # Loaded is fed into the extruder: load_finish. Filament going
+            # into or coming back out of the feeder (preload_*, wait_insert)
+            # is neither loaded nor unloaded. An unload ends in
+            # unload_finish, or, with the filament pulled out before the
+            # feeder gets there, goes straight on to wait_insert
+            if state == "unload_finish" or (
+                    state == "wait_insert" and was.startswith("unload_")
+                    and was != "unload_finish"):
                 self._spawn(self._feed_change(ch, False))
-            elif state.endswith("_finish") and "load" in state and \
-                    not state.startswith("unload"):
+            elif state == "load_finish":
                 self._spawn(self._feed_change(ch, True))
+
+    def _has_feeder(self, ch: int) -> bool:
+        return any(self._ext_index(key) == ch
+                   for _obj, key in self._feed_state)
 
     async def _feed_change(self, ch: int, now: bool) -> None:
         # The printer's filament info arrives shortly after
@@ -6106,11 +6286,17 @@ class PushNotifications:
         spool = await self._spool(sid) if now and self._spoolman_active() \
             else None
         remaining = self._remaining(spool)
+        # Unloaded: what it had. Loaded: never the last filament's name
         name = self._spool_name(spool) or self._printer_filament(ptc, ch) \
-            or self._exist_names.get(ch, "")
-        if name:
+            or ("" if now else self._exist_names.get(ch, ""))
+        if now and name:
             self._exist_names[ch] = name
-        title = self._title("filament_loaded" if now else "filament_unloaded")
+        elif not now:
+            self._exist_names.pop(ch, None)
+        # Loaded with nothing known about it (e.g. its tag wasn't read)
+        title = self._title(
+            "filament_unloaded" if not now else
+            "filament_loaded" if name else "filament_loaded_unknown")
         full = self._full_weight(spool)
         left = ""
         if remaining is not None and remaining > 0:
@@ -6242,6 +6428,9 @@ class PushNotifications:
         except Exception:
             objs = []
         self.printer = printers.detect(objs)
+        # Zmod, Kiln OS, the FLSUN T1: their own print recovery (makes the
+        # Power loss recovery row available)
+        await self.printer.find_recovery(self._query)
         self._status_seen = False
         try:
             info = await kapis.get_klippy_info()
@@ -6272,6 +6461,13 @@ class PushNotifications:
         for obj in list(self.printer.drivers) + self.printer.extruders:
             self._status.setdefault(obj, {})
         self._ace_on = ACE_OBJECT in objs
+        self._afc_lanes = list(self.printer.afc_lanes)
+        for obj in ([AFC_OBJECT] if self._afc_lanes else []) + \
+                self._afc_lanes:
+            self._status.setdefault(obj, {})
+        self._runout_sensors = [o for o in objs
+                                if o.startswith(RUNOUT_SENSORS)]
+        self._afc_on = "AFC" in objs
         self._feeds = [o for o in objs if o.startswith(FEED_PREFIX)]
         for obj in self._feeds:
             self._status.setdefault(obj, {})
@@ -6315,6 +6511,9 @@ class PushNotifications:
                      **{"idle_timeout": ["state"]},
                      **{"toolhead": ["extruder"]},
                      **({ACE_OBJECT: ACE_FIELDS} if self._ace_on else {}),
+                     **({AFC_OBJECT: AFC_FIELDS} if self._afc_lanes
+                        else {}),
+                     **{o: AFC_LANE_FIELDS for o in self._afc_lanes},
                      **{f: None for f in self._feeds},
                      **chamber)),
                 *((self._on_status_update,) if self._status_cb else ()),
@@ -6327,6 +6526,7 @@ class PushNotifications:
         self.printer.adjust_status(status, self._status)
         self._calibrating = self._cal_action = None   # Klipper restarted
         self._ace_src = self._ace_sources()
+        self._afc_seed()
         self._exist_seen = None
         self._exist_gen += 1
         self._track_filament_change()
@@ -6345,8 +6545,17 @@ class PushNotifications:
         # A print that ended just before a restart: its Bed cooled
         self._spawn(self._resume_bed_watch())
         if first_ready and "power_loss" in self.rows and \
-                self.printer.power_loss_env_paths and self._booted_recently():
-            self._spawn(self._check_power_loss())
+                self._booted_recently():
+            if self.printer.power_loss_env_paths:
+                self._spawn(self._check_power_loss())
+            elif self.printer.recovery:
+                self._spawn(self._check_interrupted())
+        if first_ready:
+            self._spawn(self._check_printer_on())
+        elif "klipper_restart" in self.rows:
+            self._spawn(self._send(
+                "klipper_restart", self._title("klipper_restart"),
+                "The printer is ready again."))
 
     def _chosen_cameras(self) -> Set[str]:
         """The cameras the settings use (the default and per notification):
@@ -6479,6 +6688,9 @@ class PushNotifications:
                 self._track_feed(obj, data[obj])
         if ACE_OBJECT in data:
             self._track_ace()
+        if self._afc_lanes and (AFC_OBJECT in data or any(
+                o in data for o in self._afc_lanes)):
+            self._track_afc()
         if self._job_active and self._ch:
             self._track_chamber()
         if self._job_active:
@@ -6866,14 +7078,68 @@ class PushNotifications:
                 return i
         return None
 
+    async def _pause_reason(self) -> Dict[str, str]:
+        """Why the print job paused, when something says so: event.reason
+        (empty when unknown), .reason_source and .reason_detail. The first
+        that answers: what a macro said just before (notify_pause), a
+        runout sensor without filament, AFC's error, a Klipper error in
+        the console just before."""
+        now = time.monotonic()
+        out = {"reason": "", "reason_source": "", "reason_detail": ""}
+
+        def found(reason: str, source: str, detail: str = ""
+                  ) -> Dict[str, str]:
+            reason = " ".join(str(reason).split()).rstrip(". ")
+            if len(reason) > PAUSE_REASON_MAX:
+                reason = reason[:PAUSE_REASON_MAX - 1].rstrip() + "…"
+            return {"reason": reason, "reason_source": source,
+                    "reason_detail": detail}
+        said, self._pause_said = self._pause_said, None
+        if said is not None and now - said[0] <= PAUSE_REASON_WAIT:
+            return found(said[1], "macro")
+        objs: Dict[str, Any] = {
+            s: ["filament_detected", "enabled"] for s in self._runout_sensors}
+        if self._afc_on:
+            objs["AFC"] = ["message", "error_state"]
+        state = await self._query(objs) if objs else {}
+        for s in self._runout_sensors:
+            st = state.get(s) or {}
+            if st.get("enabled", True) and \
+                    st.get("filament_detected") is False:
+                return found("Filament ran out", "runout_sensor",
+                             s.split(" ", 1)[1])
+        afc = state.get("AFC") or {}
+        msg = afc.get("message")
+        text = str((msg or {}).get("message") or "") \
+            if isinstance(msg, dict) else str(msg or "")
+        kind = str((msg or {}).get("type") or "") \
+            if isinstance(msg, dict) else ""
+        if text and (afc.get("error_state") or kind == "error"):
+            return found(text, "afc")
+        for at, line in reversed(self._console_errors):
+            if now - at <= PAUSE_CONSOLE_WAIT and line:
+                return found(line, "console")
+        return out
+
+    async def _unplanned_pause(self, filename: str) -> None:
+        """Print paused, not planned in the file: with why, when known."""
+        why = await self._pause_reason()
+        line = ""
+        if why["reason"]:
+            line = f"Why: {why['reason']}" + (
+                f" ({why['reason_detail']})" if why["reason_detail"]
+                else "") + "."
+        await self._send("paused", self._title("paused"),
+                         self._lines(shown(filename), line),
+                         delay=PAUSE_SNAPSHOT_DELAY,
+                         event={"planned": False, **why})
+
     async def _file_pause_alert(self, filename: str) -> None:
         state = await self._query({"virtual_sdcard": ["file_position"]})
         pos = (state.get("virtual_sdcard") or {}).get("file_position")
         i = self._file_pause(pos)
         if i is None:
-            await self._send("paused", self._title("paused"), shown(filename),
-                             delay=PAUSE_SNAPSHOT_DELAY,
-                             event={"planned": False})
+            await self._unplanned_pause(filename)
             return
         self._pauses_seen.add(i)
         p = self._job_pauses[i]
@@ -7003,13 +7269,176 @@ class PushNotifications:
 
     # ---- power loss ----------------------------------------------------
 
-    @staticmethod
-    def _booted_recently() -> bool:
+    # ---- software updates -------------------------------------------------
+
+    async def _update_watch(self) -> None:
+        """Check Moonraker's update manager at the times set (the Software
+        updates row): at each wake, whether a scheduled time passed since
+        the last one. Woken at least every UPDATE_WAKE, so a changed
+        schedule or time zone takes effect without a restart. A time
+        missed while Moonraker was down, or skipped by the clock jumping
+        (set after boot), isn't made up; one that comes while printing is
+        tried again every UPDATE_BUSY_RETRY until the print job is over."""
+        def clock() -> datetime.datetime:
+            return datetime.datetime.now(self.tz).astimezone(self.tz)
+        last = clock()
+        retry: Optional[datetime.datetime] = None
+        while True:
+            try:
+                due = updmod.next_run(last, self.update_times,
+                                      self.update_days)
+                wait = (min(due, retry) if retry else due) - clock()
+                await asyncio.sleep(min(UPDATE_WAKE, max(
+                    0.01, wait.total_seconds())))
+                now = clock()
+                if "updates" not in self.rows:
+                    last, retry = now, None
+                    continue
+                jumped = abs((now - last).total_seconds()) > \
+                    UPDATE_WAKE * 3
+                if (not jumped and now >= due) or (
+                        retry is not None and now >= retry):
+                    if self._busy():
+                        retry = now + datetime.timedelta(
+                            seconds=UPDATE_BUSY_RETRY)
+                    else:
+                        retry = None
+                        await self._check_updates()
+                last = now
+            except asyncio.CancelledError:
+                return
+            except Exception as e:
+                logging.error("[pushraker] update check: %s", e)
+                last = clock()
+                await asyncio.sleep(UPDATE_WAKE)
+
+    def _missing_services(self) -> Set[str]:
+        """Rows for Moonraker components this one doesn't have: Software
+        updates needs [update_manager]."""
         try:
-            with open("/proc/uptime") as f:
-                return float(f.read().split()[0]) < BOOT_WINDOW
+            um = self.server.lookup_component("update_manager", None)
         except Exception:
-            return False
+            um = None
+        return set() if um is not None else {"updates"}
+
+    def _updates_load(self) -> List[str]:
+        try:
+            with open(self._updates_path) as f:
+                sent = json.load(f).get("sent")
+            return [str(x) for x in sent] if isinstance(sent, list) else []
+        except Exception:
+            return []
+
+    def _updates_save(self, sent: List[str]) -> None:
+        try:
+            os.makedirs(os.path.dirname(self._updates_path), exist_ok=True)
+            tmp = self._updates_path + ".tmp"
+            with open(tmp, "w") as f:
+                json.dump({"sent": sent}, f)
+            os.replace(tmp, self._updates_path)
+        except Exception as e:
+            logging.warning("[pushraker] can't save %s: %s",
+                            self._updates_path, e)
+
+    async def _check_updates(self) -> bool:
+        """Look for updates and send what there is: with notify on
+        changes, only when the list differs from the last one sent.
+        True when a notification went out."""
+        return (await self._update_check())["sent"]
+
+    async def _update_check(self, manual: bool = False) -> Dict[str, Any]:
+        """The check itself. manual (Check now on the page): sent even
+        when the list is the same as the last one, so a test always
+        brings a notification. Returns what was found: updates,
+        problems, whether it was sent, and why not."""
+        out: Dict[str, Any] = {"updates": [], "problems": [], "sent": False,
+                               "reason": ""}
+        vinfo = await compat.update_status(self.server, refresh=True)
+        if vinfo is None:
+            out["reason"] = "Moonraker has no [update_manager]"
+            self._skip("updates", out["reason"])
+            return out
+        ups, problems = updmod.pending(vinfo, self.update_ignore)
+        out["updates"], out["problems"] = ups, problems
+        sig = updmod.signature(ups, problems)
+        last = self._updates_load()
+        if not sig:
+            if last:
+                self._updates_save([])
+            out["reason"] = "everything is up to date"
+            self._skip("updates", out["reason"])
+            return out
+        if not manual and self.update_notify == "changes" and sig == last:
+            out["reason"] = "nothing new since the last notification"
+            self._skip("updates", out["reason"])
+            return out
+        sent = await self._send(
+            "updates", self._title("updates"), updmod.body(ups, problems),
+            event={"count": len(ups), "updates": ups, "problems": problems})
+        if sent:
+            self._updates_save(sig)
+        else:
+            out["reason"] = "not sent (see the Klipper console)"
+        out["sent"] = bool(sent)
+        return out
+
+    async def _ep_updates_check(self, web_request: Any) -> Dict[str, Any]:
+        """Check now (the Software updates row on the page): look for
+        updates at once and send them, as at a scheduled time but even
+        when nothing changed since the last notification."""
+        if "updates" not in self.rows:
+            raise self.server.error(
+                "Software updates is off: turn it on and save first", 400)
+        if self._busy():
+            raise self.server.error(
+                "Not while printing: Moonraker's update check waits until "
+                "the print job is over", 409)
+        return await self._update_check(manual=True)
+
+    @staticmethod
+    def _uptime() -> Optional[float]:
+        try:
+            with open(UPTIME_PATH) as f:
+                return float(f.read().split()[0])
+        except Exception:
+            return None
+
+    @classmethod
+    def _booted_recently(cls) -> bool:
+        up = cls._uptime()
+        return up is not None and up < BOOT_WINDOW
+
+    @staticmethod
+    def _boot_id() -> str:
+        """This boot's ID (a new one at every boot), "" where there is
+        none."""
+        try:
+            with open(BOOT_ID_PATH) as f:
+                return f.read().strip()
+        except Exception:
+            return ""
+
+    async def _check_printer_on(self) -> None:
+        """Printer on: Klipper's first ready after the printer was
+        switched on. A Moonraker that starts later (a restart, an update)
+        is not the printer coming on; nor is one that restarts soon after
+        boot, when this boot had its notification already."""
+        up = self._uptime()
+        if up is None or up >= BOOT_WINDOW:
+            return
+        bid = self._boot_id()
+        self._low_load()
+        if bid:
+            if bid == self._boot_seen:
+                return
+            self._boot_seen = bid
+            self._low_save()
+        if "printer_on" not in self.rows:
+            return
+        ago = uptime_text(up)
+        await self._send("printer_on", self._title("printer_on"),
+                         f"The printer booted {ago} ago.",
+                         event={"uptime": ago})
 
     async def _check_power_loss(self) -> None:
         # pl_env_valid is set once the MCUs have reported their saved
@@ -7040,6 +7469,35 @@ class PushNotifications:
                          f"{shown(filename)}\n{details}" if filename else details,
                          camera_wait=PL_CAMERA_WAIT,
                          event={"file": shown(filename)})
+
+    async def _check_interrupted(self) -> None:
+        """Zmod, Kiln OS, the FLSUN T1: the print job a power cut (or a
+        crash) interrupted, from the firmware's own record, and how to
+        resume it there."""
+        try:
+            info = await self.printer.interrupted_print(self._query)
+        except Exception as e:
+            logging.warning("[pushraker] print recovery record "
+                            "unreadable: %s", e)
+            return
+        if not info:
+            return
+        filename = info["file"]
+        self._pl_file = filename
+        z = "%.2f" % info["z"] if info.get("z") is not None else ""
+        took = format_duration(info["duration"]) \
+            if info.get("duration") else ""
+        details = "Print interrupted by power loss or a crash" + \
+            (f" at Z {z} mm" if z else "") + \
+            (f" after {took}" if took else "") + \
+            f". {info['resume']} Don't move the bed or the toolhead first."
+        await self._send("power_loss", self._title("power_loss"),
+                         f"{shown(filename)}\n{details}" if filename
+                         else details,
+                         camera_wait=PL_CAMERA_WAIT,
+                         event={"file": shown(filename), "z": z,
+                                "duration": took,
+                                "resume": info["resume"]})
 
     # ---- Spoolman: filament checks ----------------------------------------
     #
@@ -7387,6 +7845,7 @@ class PushNotifications:
                     data = json.load(f)
                 self._low_sent = {str(k): float(v) for k, v in
                                   (data.get("low_sent") or {}).items()}
+                self._boot_seen = str(data.get("boot") or "")
                 th = data.get("thread")
                 if self._thread is None and isinstance(th, dict) and \
                         th.get("id") and "file" in th:
@@ -7402,6 +7861,8 @@ class PushNotifications:
             state = {"low_sent": self._low_sent or {}}
             if self._thread:
                 state["thread"] = self._thread
+            if self._boot_seen:
+                state["boot"] = self._boot_seen
             with open(tmp, "w") as f:
                 json.dump(state, f)
             os.replace(tmp, self._low_path)
@@ -7422,15 +7883,23 @@ class PushNotifications:
     async def _check_low(
         self, ptc: Dict[str, Any], ch: int, sid: int,
         spool: Optional[Dict[str, Any]], remaining: float,
-        needs: Dict[int, float]
+        needs: Dict[int, float], at_start: bool = False
     ) -> Optional[Dict[str, Any]]:
         """The spool if it just went below the running-low threshold (sent
-        together with the others from the same check, see _low_alert)."""
+        together with the others from the same check, see _low_alert). At
+        the start of a print job, also a spool that was reported before:
+        it may not have been in the printer, or printed with, for weeks."""
         if remaining <= 0:
             return None         # amount unknown
         sent = self._low_load()
         thr = self._low_threshold(self._full_weight(spool))
         key = str(sid)
+        if at_start and thr and remaining <= thr:
+            self._low_mark(sid)
+            if "filament_low" not in self.rows:
+                return None
+            return await self._issue(ptc, ch, sid, spool, remaining,
+                                     needs.get(ch) or 0., needs)
         if key in sent and (not thr or remaining > thr):
             # Refilled, re-weighed or replaced: may alert again later
             del sent[key]
@@ -7772,16 +8241,19 @@ class PushNotifications:
                 # Unknown amounts are only reported at print start
                 track[ch]["reported"] = RANK.get(it["status"], 0)
                 issues.append(it)
+        warned: Set[int] = set()
         if issues and check_start and "filament_short" in self.rows:
             # One warning at print start: a spool that is not enough (or
             # only just) is not also reported as running low
             for it in issues:
                 self._low_mark(it["sid"])
+                warned.add(it["sid"])
             await self._short_alert(filename, issues)
         await self._low_alert([
             await self._check_low(ptc, ch, track[ch]["sid"], spool,
-                                  remaining, need)
-            for ch, (spool, remaining) in spools.items()])
+                                  remaining, need, at_start=check_start)
+            for ch, (spool, remaining) in spools.items()
+            if track[ch]["sid"] not in warned])
         if not track:
             return
         logging.info("[pushraker] filament: watching %s", ", ".join(
@@ -8255,6 +8727,205 @@ class PushNotifications:
                        "name": self._ace_name(*new, ch) or None},
                 "next": self._next_event(ch),
                 "quad_replenish": self._qr_event(ch)})
+
+    # -- AFC --
+    #
+    # AFC-Klipper-Add-On exposes an `AFC` object (current_load: the lane
+    # loaded into the toolhead, or None; message: {"message", "type"}, its
+    # last message) and one object per lane (status, map: the tool it
+    # stands for, extruder, material, color, spool_id, weight: grams
+    # left). What was there at klippy_ready is the starting point: only
+    # changes are reported.
+
+    def _afc_seed(self) -> None:
+        afc = self._status.get(AFC_OBJECT) or {}
+        self._afc_load = afc.get("current_load") or None
+        self._afc_msg = self._afc_text(afc.get("message"))
+        self._afc_seen = {o: dict(self._status.get(o) or {})
+                          for o in self._afc_lanes}
+
+    @staticmethod
+    def _afc_text(msg: Any) -> str:
+        if isinstance(msg, dict):
+            return str(msg.get("message") or "")
+        return str(msg or "")
+
+    def _afc_obj(self, name: Optional[str]) -> str:
+        """A lane's object from its short name (lane1) or object name."""
+        for obj in self._afc_lanes:
+            if name and (obj == name or obj.split(" ", 1)[-1] == name):
+                return obj
+        return ""
+
+    def _afc_label(self, obj: str, name: Optional[str] = None) -> str:
+        """A lane as AFC names it, with the tool it stands for: "lane2
+        (T1)"."""
+        short = obj.split(" ", 1)[-1] if obj else str(name or "a lane")
+        tool = (self._status.get(obj) or {}).get("map") if obj else None
+        if isinstance(tool, (list, tuple)):
+            tool = ", ".join(str(x) for x in tool if x)
+        return f"{short} ({tool})" if tool else short
+
+    def _afc_ch(self, obj: str) -> int:
+        """The toolhead the lane feeds (its extruder), 0 when not known."""
+        ext = str((self._status.get(obj) or {}).get("extruder") or "")
+        return self.printer.extruders.index(ext) \
+            if ext in self.printer.extruders else 0
+
+    async def _afc_spool(self, obj: str) -> Dict[str, Any]:
+        """The lane's spool: name, grams left and full, colour, Spoolman
+        id; Spoolman's when the lane has a spool and Spoolman is in use,
+        else what AFC knows (material, colour, weight)."""
+        lane = self._status.get(obj) or {}
+        try:
+            sid = int(lane.get("spool_id") or 0)
+        except (TypeError, ValueError):
+            sid = 0
+        spool = await self._spool(sid) if self._spoolman_active() else None
+        name = self._spool_name(spool) or str(lane.get("material") or "")
+        remaining = self._remaining(spool)
+        if remaining is None:
+            w = lane.get("weight")
+            remaining = float(w) if isinstance(w, (int, float)) and w > 0 \
+                else None
+        colour = self._spool_colour(spool, self._afc_ch(obj)) if spool \
+            else None
+        if colour is None and images is not None:
+            colour = images.parse_hex(lane.get("color"))
+        return dict(sid=sid, name=name.strip(), remaining=remaining,
+                    full=self._full_weight(spool), colour=colour)
+
+    def _afc_row(self, obj: str, sp: Dict[str, Any], word: str,
+                 status: str) -> Dict[str, Any]:
+        return dict(toolhead=self._afc_label(obj), word=word, status=status,
+                    needs="", remaining=sp["remaining"], full=sp["full"],
+                    colour=sp["colour"], name=sp["name"])
+
+    def _track_afc(self) -> None:
+        """Changes on the AFC objects: a lane loaded or unloaded outside a
+        print job, a backup lane taking over (its status becomes Infinite
+        Runout while AFC swaps), a lane running out with no backup lane
+        set up (AFC's message; AFC pauses the print job)."""
+        state = self._status["print_stats"].get("state")
+        busy = self._job_active or state in ("printing", "paused")
+        afc = self._status.get(AFC_OBJECT) or {}
+        for obj in self._afc_lanes:
+            now = self._status.get(obj) or {}
+            was = self._afc_seen.get(obj) or {}
+            self._afc_seen[obj] = dict(now)
+            if now.get("status") == AFC_INFINITE and \
+                    was.get("status") != AFC_INFINITE and \
+                    "spool_switch" in self.rows:
+                self._refills += 1
+                # AFC's current_load is still the lane that ran out
+                self._spawn(self._afc_switch_alert(
+                    self._afc_obj(afc.get("current_load")), obj))
+        text = self._afc_text(afc.get("message"))
+        if text and text != self._afc_msg:
+            m = RE_AFC_RUNOUT.search(text)
+            if m and "slot_empty" in self.rows:
+                self._spawn(self._afc_empty_alert(m.group(1)))
+        self._afc_msg = text
+        load = afc.get("current_load") or None
+        old, self._afc_load = self._afc_load, load
+        # During a print job every tool change loads and unloads: only
+        # what is done outside one counts
+        if load == old or busy or "filament_change" not in self.rows:
+            return
+        now_loaded = load is not None
+        if ("loaded" if now_loaded else "unloaded") \
+                not in self.filament_change_events:
+            return
+        self._spawn(self._afc_change_alert(
+            self._afc_obj(load if now_loaded else old), now_loaded))
+
+    async def _afc_change_alert(self, obj: str, now: bool) -> None:
+        sp = await self._afc_spool(obj)
+        name = sp["name"]
+        title = self._title(
+            "filament_unloaded" if not now else
+            "filament_loaded" if name else "filament_loaded_unknown")
+        left = ""
+        if sp["remaining"] is not None and sp["remaining"] > 0:
+            left = f"{sp['remaining']:.0f}/{sp['full']:.0f} g left" \
+                if sp["full"] else f"{sp['remaining']:.0f} g left"
+        label = self._afc_label(obj)
+        body = self._lines(f"{label}: {name}" if name else label, left)
+        await self._send_parts(
+            "filament_change", [(title, body, [self._afc_row(
+                obj, sp, "", self._loaded_status(sp["remaining"],
+                                                 sp["full"]))])],
+            event={"loaded": now, "extruder": self._ext_name(
+                       self._afc_ch(obj)),
+                   "lane": {"label": label,
+                            "name": obj.split(" ", 1)[-1] or None},
+                   "filament": {
+                       "name": name or None,
+                       "grams_left": sp["remaining"]
+                       if sp["remaining"] and sp["remaining"] > 0
+                       else None,
+                       "grams_full": sp["full"] or None,
+                       "spool_id": sp["sid"] or None}})
+
+    async def _afc_switch_alert(self, frm: str, to: str) -> None:
+        filename = self._status["print_stats"].get("filename") or ""
+        f_sp, t_sp = await self._afc_spool(frm), await self._afc_spool(to)
+
+        def desc(obj: str, sp: Dict[str, Any]) -> str:
+            label = self._afc_label(obj) if obj else "a lane"
+            inner = ", ".join(x for x in (
+                sp["name"], f"spool #{sp['sid']}" if sp["sid"] else "") if x)
+            return f"{label} ({inner})" if inner else label
+        t_rem = t_sp["remaining"]
+        body = self._lines(
+            shown(filename),
+            f"From {desc(frm, f_sp)}.",
+            f"To {desc(to, t_sp)}"
+            + (f", {t_rem:.0f} g left" if t_rem is not None else "") + ".")
+        row = self._afc_row(frm, f_sp, "Switched to refill.", "red") \
+            if frm else self._afc_row(to, t_sp, "Switched to refill.", "red")
+        row["remaining"] = 0.
+        row["refills"] = [dict(
+            toolhead=self._afc_label(to), remaining=t_rem or 0.,
+            full=t_sp["full"], colour=t_sp["colour"], name=t_sp["name"],
+            status="ink")]
+        to_ev = {"label": desc(to, t_sp),
+                 "extruder": self._ext_name(self._afc_ch(to)),
+                 "lane": to.split(" ", 1)[-1],
+                 "name": t_sp["name"] or None,
+                 "spool_id": t_sp["sid"] or None}
+        if t_rem is not None:
+            to_ev["grams_left"] = t_rem
+        await self._send_parts("spool_switch", [(
+            self._title("spool_switch"), body, [row])], event={
+                "ace": False, "afc": True, "file": shown(filename),
+                "from": {"label": desc(frm, f_sp),
+                         "extruder": self._ext_name(self._afc_ch(frm)),
+                         "lane": frm.split(" ", 1)[-1] if frm else None,
+                         "name": f_sp["name"] or None,
+                         "spool_id": f_sp["sid"] or None},
+                "to": to_ev})
+
+    async def _afc_empty_alert(self, lane: str) -> None:
+        obj = self._afc_obj(lane)
+        sp = await self._afc_spool(obj) if obj else dict(
+            sid=0, name="", remaining=None, full=None, colour=None)
+        filename = self._status["print_stats"].get("filename") or ""
+        label = self._afc_label(obj, lane)
+        body = self._lines(
+            shown(filename),
+            f"{label} ({sp['name']}) has run out." if sp["name"]
+            else f"{label} has run out.",
+            "No backup lane is set up, so AFC paused the print job: load "
+            "the next spool and resume.")
+        row = dict(self._afc_row(obj, sp, "Ran empty.", "red"),
+                   toolhead=label, remaining=0.)
+        await self._send_parts("slot_empty", [(
+            self._title("lane_empty"), body, [row])], event={
+                "afc": True, "file": shown(filename),
+                "extruder": self._ext_name(self._afc_ch(obj)),
+                "slot": {"label": label, "name": sp["name"] or None},
+                "next": [], "quad_replenish": None})
 
     # -- sending, split to fit the service --
 

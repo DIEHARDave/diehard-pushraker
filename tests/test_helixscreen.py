@@ -91,6 +91,16 @@ check('("config", ["GET", "POST"], self._ep_config)' in comp and
 upd = read("moonraker", "components", "pushraker_updates.py")
 check("pushraker_addons/power" in upd and "pushraker_updates/settings" in upd,
       "pushraker_updates registers the add-on and update settings endpoints")
+lua = read("helixscreen", "pushraker", "main.lua")
+check("addons.native" in lua and "save_config({console = v})" in lua
+      and "save_config({discord_card = v == \"on\"})" in lua
+      and "not u.native" in lua,
+      "Add-ons with a pushraker that has them: its own console, Discord card "
+      "and update notice settings")
+settings = read("python", "pushraker", "settings.py")
+check('"console"' in settings and '"discord_card"' in settings
+      and '"update_notify"' in settings,
+      "the vendored pushraker has console, discord_card and update_notify")
 
 # Installers
 check('helixscreen/link.sh" "$CONFIG_DIR"' in read("platform", "zmod", "install.sh"),
