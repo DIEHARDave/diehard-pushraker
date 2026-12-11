@@ -59,7 +59,6 @@ ROW_STATE = {"complete": "complete", "cancelled": "cancelled",
              "file_pause": "paused"}
 QUERY = {
     "print_stats": None,
-    "display_status": ["progress"],
     "virtual_sdcard": ["progress"],
     "extruder": ["temperature", "target"],
     "heater_bed": ["temperature", "target"],
@@ -220,12 +219,29 @@ class PushrakerCards:
             except Exception:
                 pass
         name = ""
+        push = None
         try:
-            name = str(getattr(self.server.lookup_component("pushraker"),
-                               "name", "") or "")
+            push = self.server.lookup_component("pushraker")
+            name = str(getattr(push, "name", "") or "")
         except Exception:
             pass
-        return {"status": status, "meta": meta, "name": name}
+        got = {"status": status, "meta": meta, "name": name}
+        got.update(self._pushraker_job(push, filename))
+        return got
+
+    @staticmethod
+    def _pushraker_job(push: Any, filename: str) -> Dict[str, Any]:
+        """pushraker's own progress (0..1) and seconds left for this job,
+        the numbers its title and text use; {} when it isn't following it."""
+        if not filename or getattr(push, "_job_filename", None) != filename:
+            return {}
+        try:
+            return {"progress": float(push._progress()),
+                    "left": push._left_seconds(push._time_method())}
+        except Exception as e:
+            logging.info(f"{LOG} no progress from pushraker ({e}); the card "
+                         "uses Klipper's")
+            return {}
 
     def _card(self, embed: Dict[str, Any], notify_type: str,
               rid: Optional[str]) -> None:
@@ -252,7 +268,7 @@ class PushrakerCards:
                 })
         filename = str(stats.get("filename") or "")
         if filename and state in ("printing", "paused"):
-            fields += self._job_fields(stats, status, meta)
+            fields += self._job_fields(stats, status, meta, got)
         elif filename and state in ("complete", "cancelled", "error"):
             total = float(stats.get("total_duration") or 0.)
             if total:
@@ -288,30 +304,38 @@ class PushrakerCards:
         return "\n".join(lines).strip("\n")
 
     def _job_fields(self, stats: Dict[str, Any], status: Dict[str, Any],
-                    meta: Dict[str, Any]) -> List[Dict[str, Any]]:
-        # M73 progress from the slicer is time based; the file position is
-        # the fallback.
-        progress = float(
-            (status.get("display_status") or {}).get("progress") or
-            (status.get("virtual_sdcard") or {}).get("progress") or 0.)
+                    meta: Dict[str, Any], got: Dict[str, Any]
+                    ) -> List[Dict[str, Any]]:
+        # The file position, as in pushraker's title ("50%"). Not
+        # display_status: that is the slicer's M73, which is time based and
+        # can be far from it.
+        progress = got.get("progress")
+        if progress is None:
+            progress = float((status.get("virtual_sdcard") or {})
+                             .get("progress") or 0.)
         progress = min(max(progress, 0.), 1.)
-        filled = int(progress * 100 // 10)
+        # Rounded down: the title's mark is sent once it is reached
+        percent = int(progress * 100)
+        filled = percent // 10
         fields = [{
             "name": "Progress",
             "value": "%s %d%%" % ("█" * filled + "░" * (10 - filled),
-                                  round(progress * 100)),
+                                  percent),
             "inline": False,
         }]
         elapsed = float(stats.get("print_duration") or 0.)
         fields.append({"name": "Print Time", "value": _duration(elapsed),
                        "inline": True})
         estimate = float(meta.get("estimated_time") or 0.)
-        remaining: Optional[float] = None
-        if estimate > 0:
-            remaining = estimate * (1. - progress)
-        elif progress > .01:
-            remaining = elapsed / progress - elapsed
+        # By pushraker's Time left setting, as in its text
+        remaining: Optional[float] = got.get("left")
+        if remaining is None:
+            if estimate > elapsed:
+                remaining = estimate - elapsed
+            elif progress > .01:
+                remaining = elapsed / progress - elapsed
         if remaining is not None:
+            remaining = max(0., remaining)
             # Discord shows <t:...> in each reader's own time zone
             eta = int(datetime.datetime.now(datetime.timezone.utc)
                       .timestamp() + remaining)

@@ -291,6 +291,56 @@ check("cube.gcode" not in e.get("description", ""),
 check(dict((f["name"], f["value"]) for f in e["fields"])["Layer"]
       == "12 / 50", "layer from print_stats.info")
 
+# The bar and ETA are pushraker's own numbers, not the slicer's M73
+# (display_status), so they agree with the title and text
+import time  # noqa: E402
+
+
+class FakeApis:
+    async def query_objects(self, objects, default=None):
+        return dict(printing["status"], virtual_sdcard={"progress": 0.48})
+
+
+class JobPush(FakePush):
+    _job_filename = "cube.gcode"
+
+    def _progress(self):
+        return 0.509
+
+    def _time_method(self):
+        return "blend"
+
+    def _left_seconds(self, method):
+        return 2760. if method == "blend" else None
+
+
+class JobServer(FakeServer):
+    def lookup_component(self, name):
+        if name == "klippy_apis":
+            return FakeApis()
+        return super().lookup_component(name)
+
+
+def job_card(job_push):
+    cards.server = JobServer(job_push)
+    got = asyncio.run(cards._query())
+    cards._state = lambda: got
+    at = time.time()
+    embed = pr_discord._payload("x", "50%", "info", {})["embeds"][0]
+    vals = dict((f["name"], f["value"]) for f in embed["fields"])
+    return vals["Progress"], int(vals["ETA"].split(":")[1]) - at
+
+
+printing["status"]["display_status"]["progress"] = 0.61
+bar, left = job_card(JobPush())
+check(bar == "█████░░░░░ 50%", f"bar is pushraker's progress ({bar})")
+check(abs(left - 2760) < 5, f"ETA is pushraker's time left ({left:.0f} s)")
+other = JobPush()
+other._job_filename = "other.gcode"
+bar, left = job_card(other)
+check(bar == "████░░░░░░ 48%", f"job not followed: file position ({bar})")
+cards.server = FakeServer(push)
+
 # "complete" comes from the print-end hook while Klipper still says printing
 title = "Print complete"
 p = asyncio.run(push._attempts("complete", None, None, title, "done",
@@ -339,6 +389,11 @@ import types  # noqa: E402
 with open(os.path.join(PY, "pushraker", "component.py"),
           encoding="utf-8") as f:
     comp_src = f.read()
+check(all(x in comp_src for x in (
+    "def _progress(self) -> float:", "def _time_method(self) -> str:",
+    "def _left_seconds(self, method: str)",
+    "self._job_filename = filename")),
+    "pushraker keeps the progress and time left the cards read")
 check("self.rows = rows" in comp_src and
       re.search(r"class Destination\(NamedTuple\):\s*\n\s*channel: str"
                 r"[^\n]*\n\s*ap: apprise\.Apprise", comp_src) is not None,
