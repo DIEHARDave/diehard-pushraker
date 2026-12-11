@@ -33,8 +33,10 @@ import requests
 from ..common import NotifyType
 from ..exception import AppriseImproperlyConfigured
 from ..locale import gettext_lazy as _
-from ..url import PrivacyMode
-from ..utils.parse import URL_ENCODED_PATH_SAFE_CHARS
+from ..utils.parse import (
+    URL_ENCODED_PATH_SAFE_CHARS,
+    URL_SEGMENT_SAFE_CHARS,
+)
 from .base import NotifyBase
 
 # For API Details see:
@@ -154,7 +156,11 @@ class NotifySynology(NotifyBase):
             self.logger.warning(msg)
             raise AppriseImproperlyConfigured(msg)
 
-        self.fullpath = kwargs.get("fullpath")
+        # A URL with no path at all (synology://host?token=abc) has no
+        # fullpath.  Use "/" for it, just like the trailing slash form,
+        # so send() and url_id() always have a string to work with.
+        fullpath = kwargs.get("fullpath")
+        self.fullpath = fullpath if isinstance(fullpath, str) else "/"
 
         # A URL to an attachment you want to upload (must be less then 32MB
         # Acording to API details (at the time of writing plugin)
@@ -200,18 +206,7 @@ class NotifySynology(NotifyBase):
         params.update({f"+{k}": v for k, v in self.headers.items()})
 
         # Determine Authentication
-        auth = ""
-        if self.user and self.password:
-            auth = "{user}:{password}@".format(
-                user=NotifySynology.quote(self.user, safe=""),
-                password=self.pprint(
-                    self.password, privacy, mode=PrivacyMode.Secret, safe=""
-                ),
-            )
-        elif self.user:
-            auth = "{user}@".format(
-                user=NotifySynology.quote(self.user, safe=""),
-            )
+        auth = self.url_auth(privacy)
 
         default_port = 443 if self.secure else 80
 
@@ -275,9 +270,8 @@ class NotifySynology(NotifyBase):
             "token": self.token,
         }
 
-        auth = None
-        if self.user:
-            auth = (self.user, self.password)
+        # Basic Auth support handling for request
+        auth = self.request_auth
 
         # Set our schema
         schema = "https" if self.secure else "http"
@@ -374,9 +368,17 @@ class NotifySynology(NotifyBase):
                 # Pop the first element
                 results["token"] = entries.pop(0)
 
-                # Update our fullpath to not include our token
+                # Update our fullpath to not include our token.  The
+                # fullpath still holds escapes (such as %20) that the
+                # token no longer has, so measure the token the way it
+                # is written there.
                 results["fullpath"] = results["fullpath"][
-                    len(results["token"]) + 1 :
+                    len(
+                        NotifySynology.quote(
+                            results["token"], safe=URL_SEGMENT_SAFE_CHARS
+                        )
+                    )
+                    + 1 :
                 ]
 
         # Set upload/file_url if not otherwise set

@@ -10,7 +10,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Push notifications</title>
+<title>pushraker</title>
 <style>
     :root { --bg: #1a1a1a; --card: #2d2d2d; --item: #3d3d3d; --hover: #4d4d4d; --accent: #4fc3f7; --text: #e0e0e0; --muted: #888; --success: #81c784; --error: #e57373; --warning: #ff9800; }
     * { margin: 0; padding: 0; box-sizing: border-box; }
@@ -87,6 +87,43 @@
     .nt-enable.nt-sec { font-weight: 600; margin-bottom: 12px; }
     .nt input[type=checkbox] { width: 18px; height: 18px; accent-color: var(--accent); cursor: pointer; flex: none; }
     .bk-wrap { margin-top: 16px; padding-bottom: 12px; }
+    /* Tabs: a list on the left; on a phone, a bar that scrolls sideways */
+    .tb-shell { display: flex; gap: 22px; align-items: flex-start; }
+    /* The editor while it loads: its full size, and a placeholder */
+    #pr-data.pr-ed-loading .pr-modal-box { position: relative; min-height: min(640px, 85vh); }
+    #pr-data.pr-ed-loading .pr-modal-box > * { visibility: hidden; }
+    #pr-data.pr-ed-loading .pr-modal-box::after { content: 'Loading…'; position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; padding-top: 70px; color: var(--muted); font-size: 14px; }
+    #pr-data.pr-ed-loading .pr-modal-box::before, .pr-loading::before { content: ''; width: 34px; height: 34px; border: 3px solid rgba(127,127,127,.3); border-top-color: var(--accent); border-radius: 50%; animation: pr-spin .8s linear infinite; }
+    #pr-data.pr-ed-loading .pr-modal-box::before { position: absolute; left: calc(50% - 20px); top: calc(50% - 30px); z-index: 1; }
+    .pr-loading::before { display: block; margin: 0 auto 12px; }
+    @keyframes pr-spin { to { transform: rotate(360deg); } }
+    .tb-nav { flex: 0 0 190px; position: sticky; top: 12px; }
+    .tb-navin { display: flex; flex-direction: column; gap: 4px; }
+    .tb-tab { text-align: left; background: none; border: 0; color: var(--muted); font: inherit; font-size: 14px; padding: 9px 12px; border-radius: 8px; cursor: pointer; border-left: 3px solid transparent; }
+    .tb-tab:hover { background: var(--item); color: var(--text); }
+    .tb-tab.on { background: var(--item); color: #fff; font-weight: 600; border-left-color: var(--accent); }
+    .tb-less, .tb-more { display: none; }
+    .tb-main { flex: 1; min-width: 0; }
+    .tb-panel > .nt-section:first-child { margin-top: 0; }
+    .tb-guide { display: flex; align-items: center; gap: 12px; background: var(--item); border: 1px solid var(--accent); border-radius: 8px; padding: 12px 14px; margin: 8px 0 14px; text-decoration: none; color: var(--text); }
+    .tb-guide b { display: block; color: #fff; }
+    .tb-guide small { color: var(--muted); font-size: 12px; }
+    .tb-gi { font-size: 22px; }
+    .tb-go { margin-left: auto; color: var(--accent); font-weight: 600; white-space: nowrap; }
+    .pr-off-all { flex: 0 0 100%; color: #ff6b6b; font-weight: 600; font-size: 14px; margin: 0 0 4px; }
+    @media (max-width: 700px) {
+        .tb-shell { display: block; }
+        .tb-nav { position: sticky; top: 0; z-index: 4; margin: -10px -10px 12px; padding-top: 4px; border-radius: 8px 8px 0 0; background: var(--card); }
+        .tb-navin { flex-direction: row; overflow-x: auto; gap: 6px; padding: 8px 34px 8px 14px; scrollbar-width: none; }
+        .tb-navin::-webkit-scrollbar { display: none; }
+        .tb-tab { flex: 0 0 auto; border-left: 0; border-radius: 18px; padding: 7px 14px; background: var(--item); white-space: nowrap; }
+        .tb-tab.on { background: var(--accent); color: #111; }
+        .tb-nav::after, .tb-nav::before { content: ''; position: absolute; top: 0; bottom: 0; width: 34px; pointer-events: none; z-index: 1; }
+        .tb-nav::after { right: 0; background: linear-gradient(to right, transparent, var(--card) 70%); opacity: var(--tb-right, 1); }
+        .tb-nav::before { left: 0; background: linear-gradient(to left, transparent, var(--card) 70%); opacity: var(--tb-left, 0); }
+        .tb-less, .tb-more { display: block; position: absolute; top: 50%; transform: translateY(-50%); z-index: 2; color: #fff; font-size: 18px; pointer-events: none; }
+        .tb-more { right: 6px; } .tb-less { left: 6px; }
+    }
     .bk-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
     .bk-send-wrap { position: relative; }
     .nt-fill-menu.bk-menu { right: auto; min-width: 260px; top: auto; bottom: calc(100% + 4px); z-index: 20; }
@@ -122,15 +159,31 @@
     .nt-table th { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.5px; font-weight: 600; text-align: left; padding: 0 10px 2px; }
     .nt-table th.nt-c, .nt-table td.nt-c, .nt-table th.nt-ch { text-align: center; width: 64px; white-space: nowrap; }
     .nt-table th.nt-ch { width: auto; }
+    /* Push and Email on one line, with or without Email's ? */
+    .nt-table thead th { vertical-align: bottom; line-height: 16px; }
+    .nt-table thead th .nt-i { top: 0; vertical-align: top; margin-left: 2px; }
     .nt-table td { background: var(--item); padding: 8px 10px; vertical-align: middle; }
     .nt-table td:first-child { border-radius: 6px 0 0 6px; }
     .nt-table td:last-child { border-radius: 0 6px 6px 0; }
     .nt-table tr.nt-group td { background: none; padding: 10px 2px 0; font-size: 12px; color: var(--muted); }
-    .nt-table tr.nt-off .nt-dim { opacity: 0.4; }
     .nt-name { color: #fff; }
+    .pr-guide { display: inline-block; font-size: 15px; font-weight: 600; margin-bottom: 8px; }
+    .pr-off-note { position: absolute; left: 0; bottom: calc(100% + 6px); color: #ff6b6b; font-weight: 600; font-size: 13px; }
     .nt-icon { display: inline-block; width: 24px; }
     .nt-table select.nt-input.nt-layer { width: auto; padding: 4px 6px; display: inline-block; font-family: inherit; }
     .nt-sub { display: block; margin-top: 4px; padding-left: 26px; font-size: 12px; color: #8a8f98; white-space: normal; }
+    .nt-ext { margin-bottom: 20px; font-size: 13px; }
+    .nt-ext .nt-chk { display: flex; gap: 6px; align-items: center; color: var(--text); }
+    .nt-ext-lbl { margin-top: 12px; color: var(--text); display: flex; gap: 6px; align-items: center; }
+    .nt-ext .nt-i { top: 0; }
+    .nt-ext .nt-hint { margin-top: 8px; font-size: 11px; color: var(--muted); line-height: 1.4; }
+    .nt-hook { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 6px; }
+    .nt-hook b { color: inherit; font-weight: 600; min-width: 70px; }
+    .nt-hook code { flex: 1 1 220px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; background: rgba(127,127,127,.12); padding: 2px 6px; border-radius: 4px; }
+    .nt-hook-add { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+    .nt-hook-add .nt-input { width: 170px; }
+    .nt-hook-msg { display: block; margin-top: 4px; }
+    .nt-hook-btn { min-height: 26px; padding: 3px 10px; font-size: 12px; }
     .nt-sub select.nt-input.nt-layer { font-size: 12px; padding: 2px 4px; max-width: 140px; }
     .nt-sub input.nt-input.nt-deg { width: 56px; font-size: 12px; padding: 2px 4px; display: inline-block; }
     .nt-foot { font-size: 12px; color: #8a8f98; margin: 0 0 16px; }
@@ -158,7 +211,7 @@
     label.nt-enable.nt-chg { box-shadow: inset 3px 0 0 var(--accent); }
     tr.nt-chg td:first-child { box-shadow: inset 3px 0 0 var(--accent); }
     .nt-field .nt-hint a { color: var(--accent); }
-    .nt-disabled .nt-body { opacity: 0.55; }
+    .nt-disabled .tb-panel > :not(.nt-enable-main):not(.bk-wrap) { opacity: 0.55; }
     .nt-unit { align-items: center; }
     .nt-unit .nt-input { width: 80px; flex: none; }
     .nt-unit span { color: var(--muted); font-size: 13px; }
@@ -181,8 +234,8 @@
     /* The ? is drawn, not typed: a font's ? sits off-centre in some fonts */
     .nt-i { font-size: 0 !important; vertical-align: middle; position: relative; top: -0.25em; }
     .nt-i::after { content: ''; width: 58%; height: 58%; background: currentColor;
-        -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'%3E%3Cpath d='M3 3.4a2 2 0 1 1 3 1.7c-.6.4-1 .8-1 1.5v.3' fill='none' stroke='%23000' stroke-width='1.5' stroke-linecap='round'/%3E%3Ccircle cx='5' cy='8.9' r='.9'/%3E%3C/svg%3E") center / contain no-repeat;
-        mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'%3E%3Cpath d='M3 3.4a2 2 0 1 1 3 1.7c-.6.4-1 .8-1 1.5v.3' fill='none' stroke='%23000' stroke-width='1.5' stroke-linecap='round'/%3E%3Ccircle cx='5' cy='8.9' r='.9'/%3E%3C/svg%3E") center / contain no-repeat; }
+        -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0.6 10 10'%3E%3Cpath d='M3 3.4a2 2 0 1 1 3 1.7c-.6.4-1 .8-1 1.5v.3' fill='none' stroke='%23000' stroke-width='1.5' stroke-linecap='round'/%3E%3Ccircle cx='5' cy='8.9' r='.9'/%3E%3C/svg%3E") center / contain no-repeat;
+        mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0.6 10 10'%3E%3Cpath d='M3 3.4a2 2 0 1 1 3 1.7c-.6.4-1 .8-1 1.5v.3' fill='none' stroke='%23000' stroke-width='1.5' stroke-linecap='round'/%3E%3Ccircle cx='5' cy='8.9' r='.9'/%3E%3C/svg%3E") center / contain no-repeat; }
     .nt-tip { display: none; position: absolute; top: calc(100% + 8px); left: 0; z-index: 6; background: #1e1e1e; border: 1px solid #555; border-radius: 8px; padding: 10px 12px; width: 340px; font-size: 12px; color: var(--text); line-height: 1.45; white-space: normal; box-shadow: 0 6px 20px rgba(0,0,0,0.5); font-weight: normal; cursor: auto; }
     .nt-tip.open { display: block; }
     .nt-tip b { color: #fff; }
@@ -200,16 +253,21 @@
     .nt-ast { font-weight: 700; margin-left: 3px; }
     .nt-ast.red { color: #ef5350; }
     .nt-ast.blue { color: var(--accent); }
-    /* On a phone the Data button is the row's last line instead of a column */
-    .nt-data-inline { display: none; }
+    /* A custom notification's delete button on a phone: after its name,
+       tied to the name's last word so the two wrap together */
     .nt-x-m { display: none; }
+    .nt-nw { white-space: nowrap; }
     .pr-data .pr-modal-box { max-width: min(1600px, 96vw); border-radius: 12px; padding: 20px 24px; max-height: 94vh; overflow-y: auto; overscroll-behavior: contain; }
     .pr-data, .pr-data .cm-scroller { overscroll-behavior: contain; }
     body.pr-locked { overflow: hidden; }
     .pr-data-grid { grid-template-columns: minmax(0, 1.7fr) minmax(0, 1fr) !important; }
     .pr-prevwrap { margin-top: 12px; }
     .pr-imgwrap { margin-top: 18px; }
-    .pr-topicwrap, .pr-priowrap { margin-top: 18px; max-width: 340px; }
+    .pr-topicwrap, .pr-priowrap, .pr-cardwrap { margin-top: 18px; max-width: 340px; }
+    .pr-cardwrap label { display: flex; gap: 6px; align-items: center; }
+    .pr-cardwrap.off label, .pr-cardwrap.off .pr-lbl > span { opacity: .45; }
+    .pr-cardwrap.off input { cursor: not-allowed; }
+    .pr-tip img { display: block; width: 100%; margin-top: 8px; border-radius: 6px; }
     .pr-priowrap.off select, .pr-topicwrap.off input, .pr-priowrap.off .pr-lbl > span, .pr-topicwrap.off .pr-lbl > span { opacity: .45; }
     .pr-priowrap.off select { cursor: not-allowed; }
     .nt-greyed .nt-field > *:not(label), .nt-greyed label { opacity: .5; }
@@ -248,6 +306,9 @@
     .pr-repeat select, .pr-repeat input { background: #2a2a2a; color: #eee; border: 1px solid #555; border-radius: 4px; padding: 3px 6px; font-size: 13px; }
     .pr-repeat input { width: 64px; }
     .nt-x { background: none; border: 1px solid #555; color: #e57373; border-radius: 5px; width: 26px; height: 26px; margin-left: 6px; cursor: pointer; font-size: 13px; vertical-align: middle; }
+    /* Left of Edit, outside the flow: Edit stays in line with the other rows' */
+    .nt-x-wrap { position: relative; display: inline-block; }
+    .nt-x-wrap .nt-x { position: absolute; right: 100%; top: 50%; transform: translateY(-50%); margin: 0 6px 0 0; }
     .nt-x:hover { border-color: var(--error); background: rgba(229,115,115,.12); }
     .nt-crow code { font-size: 11px; }
     .nt-add td { padding-top: 10px; }
@@ -344,18 +405,12 @@
     @media (max-width: 600px) {
         .pr-data-grid { grid-template-columns: minmax(0, 1fr) !important; }
         .pr-col-l, .pr-col-r { display: contents; }
-        .pr-side { order: 1; } .pr-ed { order: 2; } .pr-imgwrap { order: 3; } .pr-priowrap, .pr-topicwrap { order: 3; max-width: none; } .pr-prevwrap { order: 4; }
+        .pr-side { order: 1; } .pr-ed { order: 2; } .pr-imgwrap { order: 3; } .pr-priowrap, .pr-cardwrap, .pr-topicwrap { order: 3; max-width: none; } .pr-prevwrap { order: 4; }
         .pr-pick { max-height: 260px; }
         .pr-data .pr-modal-box { padding: 12px 10px; max-width: 100%; }
         .pr-modal { padding: 6px; }
         body { padding: 8px; }
         .card { padding: 10px; }
-        .nt-table th.nt-data, .nt-table td.nt-data { display: none; }
-        .nt-data-inline { display: block; margin-top: 6px; }
-        /* In the row's last cell a phone shows: a cell can hold it in
-           every browser, a table row can't in older Safari */
-        .nt-table td.nt-x-cell { position: relative; }
-        .nt-x-m { display: block; position: absolute; top: 8px; right: 8px; margin: 0; }
     }
     @media (max-width: 600px) {
         .nt-grid { grid-template-columns: 1fr; }
@@ -363,7 +418,26 @@
         .nt-table td { padding: 8px 3px; }
         .nt-table td:first-child { padding-left: 8px; }
         .nt-table th { padding: 0 3px 2px; font-size: 10px; letter-spacing: 0; }
-        .nt-table th.nt-c, .nt-table td.nt-c { width: 30px; }
+        /* Each row is a grid: the name and its settings, then Edit, Push
+           and Email on the name's line. The Email column also fits its
+           header's "?" */
+        .nt-table, .nt-table thead, .nt-table tbody { display: block; }
+        .nt-table tr { display: grid; grid-template-columns: minmax(0, 1fr) 50px 32px 50px; margin-bottom: 4px; }
+        .nt-table thead tr { margin-bottom: 2px; }
+        /* Email and its ? within the column */
+        .nt-table thead th.nt-c { padding-left: 0; padding-right: 0; letter-spacing: 0; }
+        .nt-table thead th .nt-i { margin-left: 0; }
+        .nt-table th, .nt-table td { grid-row: 1; grid-column: 1; }
+        .nt-table td[colspan] { grid-column: 1 / -1; }
+        .nt-table th.nt-c, .nt-table td.nt-c, .nt-table th.nt-data, .nt-table td.nt-data { width: auto; }
+        .nt-table .nt-data { grid-column: 2; }
+        .nt-table .nt-col-push { grid-column: 3; }
+        .nt-table .nt-col-email { grid-column: 4; }
+        .nt-table td.nt-data { padding: 7px 0 0; border-radius: 0; }
+        .nt-table td.nt-col-email { border-radius: 0 6px 6px 0; }
+        .nt-table td.nt-data .nt-data-btn { padding: 3px 8px; font-size: 12px; }
+        .nt-table td.nt-data .nt-x { display: none; }
+        .nt-x-m { display: inline-block; width: 20px; height: 20px; font-size: 11px; margin: 0 0 0 8px; padding: 0; }
 
         .nt-sub { font-size: 11px; white-space: normal; }
         .nt-sub select.nt-input.nt-layer { font-size: 11px; padding: 2px 2px; max-width: 126px; }
@@ -375,15 +449,102 @@
 </head>
 <body>
 <div class="container">
-<h1><span>Push notifications</span><small><a href="https://github.com/noon92/pushraker/blob/main/docs/guide.md" target="_blank">Guide</a><span id="pr-version"></span></small></h1>
+<h1><span>pushraker</span><small><a href="https://github.com/noon92/pushraker/blob/main/docs/guide.md" target="_blank">Guide</a><span id="pr-version"></span></small></h1>
 <div class="card">
 <div class="pr-loading" id="pr-loading">Loading settings…</div>
 <div class="nt pr-hidden" id="nt-root">
-    <label class="nt-enable"><input type="checkbox" id="nt-enabled"> Enable notifications</label>
+<div class="tb-shell">
+    <nav class="tb-nav" id="tb-nav" aria-label="Settings">
+        <div class="tb-navin" id="tb-navin" role="tablist">
+            <button type="button" class="tb-tab" role="tab" data-tab="general">General</button>
+            <button type="button" class="tb-tab" role="tab" data-tab="push">Push</button>
+            <button type="button" class="tb-tab" role="tab" data-tab="email">Email</button>
+            <button type="button" class="tb-tab" role="tab" data-tab="stock">Stock notifications</button>
+            <button type="button" class="tb-tab" role="tab" data-tab="custom">Custom notifications</button>
+        </div>
+        <span class="tb-less" aria-hidden="true">‹</span><span class="tb-more" aria-hidden="true">›</span>
+    </nav>
+    <div class="tb-main nt-body">
+    <div class="tb-panel" data-panel="general" role="tabpanel">
+        <a class="tb-guide" id="tb-general-guide" href="https://github.com/noon92/pushraker/blob/main/docs/guide.md#setup" target="_blank" rel="noopener"><span class="tb-gi">📖</span><span><b>Getting started with pushraker</b><small>Setting it up, step by step: a push service or email, then which notifications you want</small></span><span class="tb-go">Guide ›</span></a>
+        <label class="nt-enable nt-enable-main"><input type="checkbox" id="nt-enabled"> Enable notifications</label>
+        <div class="nt-grid">
+            <div class="nt-field">
+                <label for="nt-name">Printer name <button type="button" class="nt-i pr-info" id="nt-name-info" data-info="" aria-label="About">?</button></label>
+                <input class="nt-input" id="nt-name" autocomplete="off">
+            </div>
+            <div class="nt-field">
+                <label for="nt-camera">Default camera</label>
+                <select class="nt-input" id="nt-camera"></select>
+                <div class="nt-warn" id="nt-camera-warn"></div>
+            </div>
+            <div class="nt-field">
+                <label for="nt-tz">Time zone <button type="button" class="nt-i pr-info" data-info="By default, the time zone of the last browser to save this page. A template can set its own: {% set timezone = &quot;Europe/Warsaw&quot; %}." aria-label="About">?</button></label>
+                <select class="nt-input" id="nt-tz"></select>
+            </div>
+            <div class="nt-field">
+                <label for="nt-mainsail-link">Mainsail sidebar link <button type="button" class="nt-i pr-info" data-info="&quot;Push notifications&quot; in Mainsail's sidebar, opening this page (config/.theme/navi.json). Fluidd has no custom sidebar links." aria-label="About">?</button></label>
+                <select class="nt-input" id="nt-mainsail-link">
+                    <option value="shown">Shown</option>
+                    <option value="hidden">Hidden</option>
+                </select>
+            </div>
+            <div class="nt-field">
+                <label for="nt-console">Reports to Klipper console <button type="button" class="nt-i pr-info" data-info="What pushraker writes in the Klipper console about the notifications it sends." aria-label="About">?</button></label>
+                <select class="nt-input" id="nt-console">
+                    <option value="all">Every notification sent</option>
+                    <option value="failures">Only failed sends</option>
+                    <option value="none">Nothing</option>
+                </select>
+            </div>
+            <div class="nt-field" style="grid-column: 1 / -1">
+                <label for="nt-printer-url">Printer URL for buttons (optional)</label>
+                <div class="nt-fill-wrap">
+                    <div class="nt-inline">
+                        <input class="nt-input" id="nt-printer-url" placeholder="http://u1.home" autocomplete="off" spellcheck="false">
+                        <button type="button" class="btn btn-secondary" id="nt-fill" aria-haspopup="true" aria-expanded="false">Fill in ▾</button>
+                    </div>
+                    <div class="nt-fill-menu" id="nt-fill-menu" role="menu"></div>
+                </div>
+                <div class="nt-hint" id="nt-printer-url-hint"></div>
+                <div class="nt-public" id="nt-local-warn" style="display:none">
+                    Local IP detected - may not work when not on same network as printer.
+                </div>
+                <div class="nt-public" id="nt-tg-warn" style="display:none"></div>
+            </div>
+        </div>
 
-
-    <div class="nt-body">
-        <div class="nt-section">Push notifications</div>
+        <div class="nt-eta" id="nt-eta"><div class="nt-eta-lbl">Print time remaining estimation method</div><div class="nt-eta-opts" id="nt-eta-opts"></div></div>
+        <div class="nt-section">Incoming (external) webhooks<a class="nt-guide" href="https://github.com/noon92/pushraker/blob/main/docs/guide.md#incoming-webhooks" target="_blank" rel="noopener">Guide</a></div>
+        <div class="nt-ext" id="nt-ext">
+            <label class="nt-chk"><input type="checkbox" id="nt-ext-gcode" checked> Allow from G-code and macros <button type="button" class="nt-i pr-info" data-info='From the console, a macro or the print job: RESPOND PREFIX=notify MSG="Title || Message || priority" (priority optional). Off: only incoming webhooks can send them.' aria-label="About">?</button></label>
+            <div class="nt-ext-lbl">Incoming webhooks <button type="button" class="nt-i pr-info" data-info="A secret URL for each program that may send notifications (Home Assistant, Obico, a script). Give the program its URL; delete it to shut the program out. In a template, event.source is its name (gcode for G-code)." aria-label="About">?</button></div>
+            <div id="nt-hooks"></div>
+            <div class="nt-hook-add"><input class="nt-input" id="nt-hook-name" type="text" maxlength="40" placeholder="Name, e.g. Obico"> <button type="button" class="btn btn-secondary nt-hook-btn" id="nt-hook-addbtn">Add incoming webhook</button></div>
+            <div class="nt-hook-msg" id="nt-hook-msg"></div>
+            <div class="nt-hint">Where they're sent, and what they say: <b>Incoming (external) notifications</b> on the Stock notifications tab.</div>
+        </div>
+        <div class="bk-wrap">
+        <div class="nt-section">Backup</div>
+        <div class="bk-row">
+            <span class="nt-fill-wrap bk-send-wrap">
+                <button type="button" class="btn btn-secondary" id="bk-send" aria-haspopup="true" aria-expanded="false">Backup ▴</button>
+                <div class="nt-fill-menu bk-menu" id="bk-menu" role="menu">
+                    <button type="button" role="menuitem" data-bk="download">Download</button>
+                    <button type="button" role="menuitem" data-bk="push" id="bk-push">Send by push</button>
+                    <button type="button" role="menuitem" data-bk="email" id="bk-email">Send by email</button>
+                </div>
+            </span>
+            <button type="button" class="btn btn-secondary" id="bk-restore">Restore / Import…</button>
+            <button type="button" class="btn btn-secondary" id="rs-open">Reset…</button>
+            <input type="file" id="bk-file" accept=".json,application/json" style="display:none">
+            <span class="bk-status" id="bk-status"></span>
+        </div>
+        </div>
+    </div>
+    <div class="tb-panel" data-panel="push" role="tabpanel">
+        <div class="nt-section">Push notifications<a class="nt-guide" id="tb-push-link" href="https://github.com/noon92/pushraker/blob/main/docs/guide.md#choosing-a-service" target="_blank" rel="noopener">Guide</a></div>
+        <a class="tb-guide" id="tb-push-guide" href="https://github.com/noon92/pushraker/blob/main/docs/guide.md#choosing-a-service" target="_blank" rel="noopener"><span class="tb-gi">📖</span><span><b>Setting up push notifications</b><small>Choosing a service (ntfy, Pushover, Telegram, Discord…) and filling in its details</small></span><span class="tb-go">Guide ›</span></a>
         <label class="nt-enable nt-sec"><input type="checkbox" id="nt-push-enabled"> Send push notifications</label>
         <div id="nt-push">
         <div class="nt-grid">
@@ -522,7 +683,27 @@
         </div>
         </div>
 
-        <div class="nt-section">Email<a class="nt-guide" href="https://github.com/noon92/pushraker/blob/main/docs/guide.md#email" target="_blank">Guide</a></div>
+        <div class="nt-section">Webhook<a class="nt-guide" href="https://github.com/noon92/pushraker/blob/main/docs/guide.md#webhook" target="_blank">Guide</a></div>
+        <label class="nt-enable nt-sec"><input type="checkbox" id="nt-wh-enabled"> Send every notification to a webhook</label>
+        <div class="nt-grid" id="nt-webhook">
+            <div class="nt-field">
+                <label for="nt-wh-url">Webhook URL</label>
+                <div class="nt-secret">
+                    <input class="nt-input" id="nt-wh-url" type="password" autocomplete="new-password" spellcheck="false" placeholder="https://example.com/hook">
+                    <button type="button" class="btn btn-secondary" data-toggle="nt-wh-url">Show</button>
+                </div>
+                <div class="nt-hint">For Home Assistant, Node-RED, n8n or your own scripts. It gets every notification, whatever the Push and Email columns say.</div>
+            </div>
+            <div class="nt-field">
+                <label>What is sent</label>
+                <div class="nt-hint" style="margin-top:0">Each notification is POSTed as JSON: <code>title</code>, <code>message</code>, <code>type</code> (info, success, warning, failure), <code>event</code> (e.g. complete; use it to pick), <code>printer</code>, the links, and the image in <code>attachments</code> (base64).</div>
+            </div>
+        </div>
+
+    </div>
+    <div class="tb-panel" data-panel="email" role="tabpanel">
+        <div class="nt-section">Email<a class="nt-guide" id="tb-email-link" href="https://github.com/noon92/pushraker/blob/main/docs/guide.md#email" target="_blank">Guide</a></div>
+        <a class="tb-guide" id="tb-email-guide" href="https://github.com/noon92/pushraker/blob/main/docs/guide.md#email" target="_blank" rel="noopener"><span class="tb-gi">📖</span><span><b>Setting up email</b><small>Your provider&#39;s mail server, port and login, and an app password where it needs one</small></span><span class="tb-go">Guide ›</span></a>
         <label class="nt-enable nt-sec"><input type="checkbox" id="nt-email-enabled"> Send email notifications</label>
         <div class="nt-grid" id="nt-email">
             <div class="nt-field">
@@ -568,63 +749,16 @@
             </div>
         </div>
 
-        <div class="nt-section">Webhook<a class="nt-guide" href="https://github.com/noon92/pushraker/blob/main/docs/guide.md#webhook" target="_blank">Guide</a></div>
-        <label class="nt-enable nt-sec"><input type="checkbox" id="nt-wh-enabled"> Send every notification to a webhook</label>
-        <div class="nt-grid" id="nt-webhook">
-            <div class="nt-field">
-                <label for="nt-wh-url">Webhook URL</label>
-                <div class="nt-secret">
-                    <input class="nt-input" id="nt-wh-url" type="password" autocomplete="new-password" spellcheck="false" placeholder="https://example.com/hook">
-                    <button type="button" class="btn btn-secondary" data-toggle="nt-wh-url">Show</button>
-                </div>
-                <div class="nt-hint">For Home Assistant, Node-RED, n8n or your own scripts. It gets every notification, whatever the Push and Email columns say.</div>
-            </div>
-            <div class="nt-field">
-                <label>What is sent</label>
-                <div class="nt-hint" style="margin-top:0">Each notification is POSTed as JSON: <code>title</code>, <code>message</code>, <code>type</code> (info, success, warning, failure), <code>event</code> (e.g. complete; use it to pick), <code>printer</code>, the links, and the image in <code>attachments</code> (base64).</div>
-            </div>
-        </div>
-
-        <div class="nt-section">Notification content</div>
-        <div class="nt-grid">
-            <div class="nt-field">
-                <label for="nt-name">Printer name <button type="button" class="nt-i pr-info" id="nt-name-info" data-info="" aria-label="About">?</button></label>
-                <input class="nt-input" id="nt-name" autocomplete="off">
-            </div>
-            <div class="nt-field">
-                <label for="nt-camera">Default camera</label>
-                <select class="nt-input" id="nt-camera"></select>
-                <div class="nt-warn" id="nt-camera-warn"></div>
-            </div>
-            <div class="nt-field">
-                <label for="nt-tz">Time zone <button type="button" class="nt-i pr-info" data-info="By default, the time zone of the last browser to save this page. A template can set its own: {% set timezone = &quot;Europe/Warsaw&quot; %}." aria-label="About">?</button></label>
-                <select class="nt-input" id="nt-tz"></select>
-            </div>
-            <div class="nt-field" style="grid-column: 1 / -1">
-                <label for="nt-printer-url">Printer URL for buttons (optional)</label>
-                <div class="nt-fill-wrap">
-                    <div class="nt-inline">
-                        <input class="nt-input" id="nt-printer-url" placeholder="http://u1.home" autocomplete="off" spellcheck="false">
-                        <button type="button" class="btn btn-secondary" id="nt-fill" aria-haspopup="true" aria-expanded="false">Fill in ▾</button>
-                    </div>
-                    <div class="nt-fill-menu" id="nt-fill-menu" role="menu"></div>
-                </div>
-                <div class="nt-hint" id="nt-printer-url-hint"></div>
-                <div class="nt-public" id="nt-local-warn" style="display:none">
-                    Local IP detected - may not work when not on same network as printer.
-                </div>
-                <div class="nt-public" id="nt-tg-warn" style="display:none"></div>
-            </div>
-        </div>
-
-        <div class="nt-eta" id="nt-eta"><div class="nt-eta-lbl">Print time remaining estimation method</div><div class="nt-eta-opts" id="nt-eta-opts"></div></div>
+    </div>
+    <div class="tb-panel" data-panel="stock" role="tabpanel">
+        <div class="nt-section">Stock notifications<a class="nt-guide" id="tb-stock-link" href="https://github.com/noon92/pushraker/blob/main/docs/guide.md#templates" target="_blank">Guide</a></div>
+        <a class="tb-guide" id="tb-stock-guide" href="https://github.com/noon92/pushraker/blob/main/docs/guide.md#templates" target="_blank" rel="noopener"><span class="tb-gi">📖</span><span><b>How notifications work</b><small>Where each one goes, its priority and picture, and editing what it says</small></span><span class="tb-go">Guide ›</span></a>
         <div class="nt-table-wrap">
             <table class="nt-table" id="nt-table">
                 <thead>
-                    <tr><th>Notification</th><th class="nt-c nt-col-push">Push</th><th class="nt-c nt-col-email" id="nt-th-email">Email <button type="button" class="nt-i pr-info" id="nt-email-info" data-info="Email notifications are off. Turn on &quot;Send email notifications&quot; below to use this column." aria-label="About">?</button></th><th class="nt-data"></th></tr>
+                    <tr><th>Notification</th><th class="nt-data"></th><th class="nt-c nt-col-push">Push</th><th class="nt-c nt-col-email" id="nt-th-email">Email <button type="button" class="nt-i pr-info" id="nt-email-info" data-info="Email notifications are off. Turn on &quot;Send email notifications&quot; on the Email tab to use this column." aria-label="About">?</button></th></tr>
                 </thead>
                 <tbody id="nt-rows"></tbody>
-                <tbody id="nt-crows"></tbody>
             </table>
         </div>
         <div class="nt-grid" id="nt-filament">
@@ -650,28 +784,26 @@
         </div>
 
     </div>
-    <div class="bk-wrap">
-    <div class="nt-section">Backup</div>
-    <div class="bk-row">
-        <span class="nt-fill-wrap bk-send-wrap">
-            <button type="button" class="btn btn-secondary" id="bk-send" aria-haspopup="true" aria-expanded="false">Backup ▴</button>
-            <div class="nt-fill-menu bk-menu" id="bk-menu" role="menu">
-                <button type="button" role="menuitem" data-bk="download">Download</button>
-                <button type="button" role="menuitem" data-bk="push" id="bk-push">Send by push</button>
-                <button type="button" role="menuitem" data-bk="email" id="bk-email">Send by email</button>
-            </div>
-        </span>
-        <button type="button" class="btn btn-secondary" id="bk-restore">Restore / Import…</button>
-        <button type="button" class="btn btn-secondary" id="rs-open">Reset…</button>
-        <input type="file" id="bk-file" accept=".json,application/json" style="display:none">
-        <span class="bk-status" id="bk-status"></span>
+    <div class="tb-panel" data-panel="custom" role="tabpanel">
+        <div class="nt-section">Custom notifications<a class="nt-guide" id="tb-custom-link" href="https://github.com/noon92/pushraker/blob/main/docs/guide.md#custom-notifications" target="_blank">Guide</a></div>
+        <a class="tb-guide" id="tb-custom-guide" href="https://github.com/noon92/pushraker/blob/main/docs/guide.md#custom-notifications" target="_blank" rel="noopener"><span class="tb-gi">📖</span><span><b>How to write a custom notification</b><small>When it is sent, what it says, and calling it from G-code or another program</small></span><span class="tb-go">Guide ›</span></a>
+        <div class="nt-table-wrap">
+            <table class="nt-table" id="nt-ctable">
+                <thead>
+                    <tr><th>Notification</th><th class="nt-data"></th><th class="nt-c nt-col-push">Push</th><th class="nt-c nt-col-email" id="nt-th-cemail">Email <button type="button" class="nt-i pr-info" id="nt-cemail-info" data-info="Email notifications are off. Turn on &quot;Send email notifications&quot; on the Email tab to use this column." aria-label="About">?</button></th></tr>
+                </thead>
+                <tbody id="nt-crows"></tbody>
+            </table>
+        </div>
     </div>
     </div>
+</div>
 </div>
 
 <div class="pr-error" id="pr-error" style="display:none"></div>
 <div class="nt-public" id="nt-stored-error" style="display:none; margin: 0 0 12px"></div>
 <div class="pr-actions">
+    <div class="pr-off-all" id="pr-off-all" style="display:none">Notifications are disabled</div>
     <span class="pr-save-wrap">
         <button type="button" class="btn btn-save" id="pr-save">Save &amp; Apply</button>
         <span class="pr-safe" id="pr-safe">✓ Safe to save while printing</span>
@@ -787,7 +919,7 @@
             </div>
             <div class="pr-col-r">
             <div class="pr-side">
-                <div class="pr-lbl">Jinja <a href="https://github.com/noon92/pushraker/blob/main/docs/guide.md#templates" target="_blank">Guide</a></div>
+                <a class="pr-guide" id="pr-guide" href="https://github.com/noon92/pushraker/blob/main/docs/guide.md#templates" target="_blank" rel="noopener">📖 Guide</a>
                 <div class="pr-jj" id="pr-jj">
                     <span id="pr-blocks"><button type="button" class="pr-j" data-j="if">if</button><button type="button" class="pr-j" data-j="elif">elif</button><button type="button" class="pr-j" data-j="else">else</button><button type="button" class="pr-j" data-j="for">for each</button><button type="button" class="pr-j" data-j="set">set</button><button type="button" class="pr-j" data-j="comment">{# comment #}</button></span>
                     <div class="pr-ops" id="pr-ops" style="display:none">
@@ -807,6 +939,10 @@
                 <div class="pr-lbl"><span>Priority</span> <button type="button" class="nt-i pr-info" id="pr-prio-info" data-info="" aria-label="About">?</button></div>
                 <select class="nt-input" id="pr-prio"></select>
             </div>
+            <div class="pr-cardwrap" id="pr-cardwrap">
+                <div class="pr-lbl"><span>Status card</span> <button type="button" class="nt-i pr-info" id="pr-card-info" data-info="" data-img="card" aria-label="About">?</button></div>
+                <label><input type="checkbox" id="pr-card"> On</label>
+            </div>
             <div class="pr-topicwrap" id="pr-topicwrap">
                 <div class="pr-lbl"><span id="pr-topic-lbl">Topic</span> <button type="button" class="nt-i pr-info" id="pr-topic-info" data-info="" aria-label="About">?</button></div>
                 <input class="nt-input pr-code" id="pr-topic" maxlength="64" spellcheck="false" autocomplete="off">
@@ -815,6 +951,7 @@
         </div>
         <div class="pr-buttons">
             <div class="pr-block-pop" id="pr-block-pop" role="alert" style="display:none"></div>
+            <div class="pr-off-note" id="pr-off-note" style="display:none">This notification is not enabled.</div>
             <button type="button" class="btn btn-save" id="pr-data-ok">Save</button>
             <span class="pr-gap"></span>
             <button type="button" class="btn btn-secondary" id="pr-data-cancel">Cancel</button>
@@ -911,7 +1048,7 @@
 (function () {
     'use strict';
     const PRIORITY_LABELS = { min: 'Min', low: 'Low', default: 'Default', high: 'High', max: 'Max' };
-    const GROUP_LABELS = { chamber: 'Chamber temperature', fault: 'Faults', filaments: 'Filaments' };
+    const GROUP_LABELS = { chamber: 'Chamber temperature', fault: 'Faults', filaments: 'Filaments', printer: 'Printer' };
     const el = id => document.getElementById(id);
     // The spool settings, moved under the filaments' rows on each render
     const flBox = el('nt-filament');
@@ -977,6 +1114,51 @@
     }
 
     // ---- rows -----------------------------------------------------------
+    // Incoming webhooks (External notifications): each program's secret
+    // URL. Made and deleted at once (kept in pushraker.secrets), not with
+    // Save & Apply
+    let hooks = null, hookPath = '/server/pushraker/hook';
+    const hookUrl = h => `${base || location.origin}${hookPath}?key=${encodeURIComponent(h.key)}`;
+    function drawHooks() {
+        const box = el('nt-hooks');
+        if (!box) return;
+        box.innerHTML = (hooks || []).map((h, i) => `<span class="nt-hook"><b>${esc(h.name)}</b><code title="${esc(hookUrl(h))}">${esc(hookUrl(h))}</code><button type="button" class="btn btn-secondary nt-hook-btn" data-hook-copy="${i}">Copy</button><button type="button" class="nt-x" data-hook-del="${i}" aria-label="Delete ${esc(h.name)}">✕</button></span>`).join('');
+        box.querySelectorAll('[data-hook-copy]').forEach(b => b.onclick = async () => {
+            const url = hookUrl(hooks[+b.dataset.hookCopy]);
+            try { await navigator.clipboard.writeText(url); b.textContent = 'Copied'; }
+            catch (e) { window.getSelection().selectAllChildren(b.previousElementSibling); b.textContent = 'Selected'; }
+            setTimeout(() => { b.textContent = 'Copy'; }, 1500);
+        });
+        box.querySelectorAll('[data-hook-del]').forEach(b => b.onclick = async () => {
+            const h = hooks[+b.dataset.hookDel];
+            if (!await confirmModal('Delete this incoming webhook?', `${h.name} will no longer be able to send notifications. This can't be undone; a new one gets a new URL.`, 'Delete')) return;
+            await hookCall({ delete: h.name });
+        });
+    }
+    async function hookCall(body) {
+        const msg = el('nt-hook-msg');
+        try {
+            const r = await api('/server/pushraker/hooks', body ? 'POST' : 'GET', body);
+            hooks = r.hooks; hookPath = r.path || hookPath;
+            if (msg) msg.textContent = '';
+            drawHooks();
+            return true;
+        } catch (e) {
+            if (msg) msg.textContent = e.message;
+            return false;
+        }
+    }
+    function wireHooks() {
+        el('nt-hook-addbtn').onclick = async () => {
+            const name = el('nt-hook-name').value.trim();
+            if (!name) { el('nt-hook-msg').textContent = 'Give it a name first, e.g. the program it is for.'; return; }
+            if (await hookCall({ add: name })) el('nt-hook-name').value = '';
+        };
+        el('nt-hook-name').onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); el('nt-hook-addbtn').click(); } };
+        if (hooks === null) hookCall(); else drawHooks();
+    }
+
+    let hooksWired = false;
     function renderRows() {
         let group = null;
         if (flBox.parentNode) flBox.remove();    // kept across re-renders
@@ -1040,14 +1222,12 @@
                 ? '<span class="nt-sub">multiACE only: the slot feeding a toolhead ran out; the toolhead prints what is left in the filament path</span>'
                 : meta.id === 'paused'
                 ? '<span class="nt-sub">A pause the print job\'s file asks for is sent at the highest priority (set in its template)</span>'
-                : meta.id === 'macro'
-                    ? '<span class="nt-sub"><code>RESPOND PREFIX=notify MSG="Title || Message || priority"</code> (priority optional)</span>'
                     : '';
             return html + `<tr data-row="${meta.id}">
-                <td><span class="nt-icon">${meta.icon}</span>${layer ? `${layer} <span class="nt-name">layer complete</span>` : `<span class="nt-name">${esc(meta.label)}</span>`}${objects}${marks}${driver}${bed}${upcoming}${report}${calib}<span class="nt-sub nt-data-inline"><span class="nt-dim">${editButton(meta.id)}</span></span></td>
+                <td><span class="nt-icon">${meta.icon}</span>${layer ? `${layer} <span class="nt-name">layer complete</span>` : `<span class="nt-name">${esc(meta.label)}</span>`}${objects}${marks}${driver}${bed}${upcoming}${report}${calib}</td>
+                <td class="nt-data"><span class="nt-dim">${editButton(meta.id)}</span></td>
                 <td class="nt-c nt-col-push"><input type="checkbox" data-enabled="${meta.id}"${row.enabled ? ' checked' : ''}></td>
                 <td class="nt-c nt-col-email"><input type="checkbox" data-email="${meta.id}"${row.email ? ' checked' : ''}></td>
-                <td class="nt-data"><span class="nt-dim">${editButton(meta.id)}</span></td>
             </tr>`;
         }).join('');
         el('nt-rows').querySelectorAll('[data-enabled], [data-email]').forEach(cb => {
@@ -1077,17 +1257,19 @@
     // Custom notifications' rows, and ➕ Add
     function renderCustomRows() {
         const max = state.meta.custom_max || 20;
-        el('nt-crows').innerHTML = `<tr class="nt-group"><td colspan="4">Custom</td></tr>` + customs.map(c => {
+        el('nt-crows').innerHTML = customs.map(c => {
             const id = c._id;
             const at = EVALUATE_ROW[c.evaluate] || '';
             const when = c.when.trim()
                 ? `<span class="nt-sub">${at ? at + ', when' : 'When'} <code>${esc(c.when.length > 70 ? c.when.slice(0, 70) + '…' : c.when)}</code></span>`
                 : `<span class="nt-sub">${at || 'Sent only from G-code'}</span>`;
+            const words = esc(c.name).split(' ');
+            const last = words.pop();
             return `<tr class="nt-crow" data-crow="${id}">
-                <td><span class="nt-icon">🔔</span><span class="nt-name">${esc(c.name)}</span>${when}<span class="nt-sub nt-data-inline"><span class="nt-dim"><button type="button" class="btn btn-secondary nt-data-btn" data-ctpl="${id}">Edit</button></span></span></td>
+                <td><span class="nt-icon">🔔</span><span class="nt-name">${words.join(' ')}${words.length ? ' ' : ''}<span class="nt-nw">${last}<button type="button" class="nt-x nt-x-m" data-cdel="${id}" aria-label="Delete">✕</button></span></span>${when}</td>
+                <td class="nt-data"><span class="nt-x-wrap"><button type="button" class="nt-x" data-cdel="${id}" aria-label="Delete">✕</button><span class="nt-dim"><button type="button" class="btn btn-secondary nt-data-btn" data-ctpl="${id}">Edit</button></span></span></td>
                 <td class="nt-c nt-col-push"><input type="checkbox" data-cenabled="${id}"${c.enabled ? ' checked' : ''}></td>
-                <td class="nt-c nt-col-email nt-x-cell"><button type="button" class="nt-x nt-x-m" data-cdel="${id}" aria-label="Delete">✕</button><input type="checkbox" data-cemail="${id}"${c.email ? ' checked' : ''}></td>
-                <td class="nt-data"><span class="nt-dim"><button type="button" class="btn btn-secondary nt-data-btn" data-ctpl="${id}">Edit</button></span><button type="button" class="nt-x" data-cdel="${id}" aria-label="Delete">✕</button></td>
+                <td class="nt-c nt-col-email"><input type="checkbox" data-cemail="${id}"${c.email ? ' checked' : ''}></td>
             </tr>`;
         }).join('') + (customs.length < max
             ? '<tr class="nt-add"><td colspan="4"><button type="button" class="btn btn-secondary nt-data-btn" id="nt-add-custom">➕ Add custom notification</button></td></tr>' : '');
@@ -1102,6 +1284,7 @@
             openEditor('custom:' + draft._id);
         };
         updateRowDimming();
+        updateGuides();
     }
 
     // ---- time-left method -------------------------------------------------
@@ -1137,14 +1320,14 @@
     const progressMarks = () => String(state.progress_marks || '').split(',').map(Number).filter(Boolean);
     let tplEdits = {};
     let savedTpl = '{}';
-    const TPL_FIELDS = ['title', 'contents', 'image', 'camera', 'remaining', 'topic'];
+    const TPL_FIELDS = ['title', 'contents', 'image', 'camera', 'remaining', 'card', 'topic'];
     // Custom notifications: the page's copy (_id: this page's, _saved: the
     // name as saved, null for a new one)
     let customs = [];
     let savedCustoms = '{}';
     let customSeq = 0;
     let draft = null;       // a new one, until Done
-    const CUSTOM_FIELDS = ['name', 'enabled', 'priority', 'email', 'evaluate', 'when', 'title', 'contents', 'image', 'camera', 'topic', 'repeat', 'repeat_minutes'];
+    const CUSTOM_FIELDS = ['name', 'enabled', 'priority', 'email', 'evaluate', 'when', 'title', 'contents', 'image', 'camera', 'topic', 'card', 'repeat', 'repeat_minutes'];
     const RX_CUSTOM_NAME = /^[A-Za-z][A-Za-z0-9_]{0,31}$/;
     const isCustom = key => String(key).startsWith('custom:');
     const customById = id => customs.find(c => c._id === id) || (draft && draft._id === id ? draft : null);
@@ -1183,7 +1366,124 @@
             const key = b.dataset.tpl;
             b.innerHTML = 'Edit' + (isEdited(key) ? '<span class="nt-ast red">*</span>' : '');
         });
+        updateGuides();
     }
+
+    // ---- tabs --------------------------------------------------------------
+    // One tab at a time; the last one opened comes back (this browser only)
+    const TAB_KEY = 'pushraker-tab';
+    function showTab(k) {
+        document.querySelectorAll('.tb-tab').forEach(b => {
+            const on = b.dataset.tab === k;
+            b.classList.toggle('on', on);
+            b.setAttribute('aria-selected', on ? 'true' : 'false');
+        });
+        document.querySelectorAll('.tb-panel').forEach(p => { p.style.display = p.dataset.panel === k ? '' : 'none'; });
+        try { localStorage.setItem(TAB_KEY, k); } catch (e) { /* private window */ }
+        // On a phone, bring the tab into view in its bar
+        const b = document.querySelector(`.tb-tab[data-tab="${k}"]`);
+        const bar = el('tb-navin');
+        if (b && bar.scrollWidth > bar.clientWidth) {
+            bar.scrollLeft = Math.max(0, b.offsetLeft - (bar.clientWidth - b.offsetWidth) / 2);
+        }
+        tabEdges();
+        fitTabs();
+    }
+    // The phone bar's ‹ › and fades: shown where there's more to scroll to
+    // Every tab at least as tall as the Email tab
+    function fitTabs() {
+        const main = document.querySelector('.tb-main');
+        const mail = document.querySelector('.tb-panel[data-panel="email"]');
+        const shown = [...document.querySelectorAll('.tb-panel')].filter(p => p !== mail && p.style.display !== 'none');
+        const was = mail.style.display;
+        shown.forEach(p => { p.style.display = 'none'; });
+        mail.style.display = '';
+        main.style.minHeight = '';
+        const h = main.offsetHeight;
+        mail.style.display = was;
+        shown.forEach(p => { p.style.display = ''; });
+        if (h) main.style.minHeight = h + 'px';
+    }
+    function tabEdges() {
+        const bar = el('tb-navin'), nav = el('tb-nav');
+        const x = bar.scrollLeft, max = bar.scrollWidth - bar.clientWidth;
+        const left = x > 2, right = x < max - 2;
+        nav.querySelector('.tb-less').style.visibility = left ? 'visible' : 'hidden';
+        nav.querySelector('.tb-more').style.visibility = right ? 'visible' : 'hidden';
+        nav.style.setProperty('--tb-left', left ? 1 : 0);
+        nav.style.setProperty('--tb-right', right ? 1 : 0);
+    }
+    // A problem in a field on another tab: show that tab
+    function revealBad() {
+        const bad = document.querySelector('.tb-panel .nt-bad');
+        const panel = bad && bad.closest('.tb-panel');
+        if (panel && panel.style.display === 'none') showTab(panel.dataset.panel);
+    }
+    document.querySelectorAll('.tb-tab').forEach(b => { b.onclick = () => showTab(b.dataset.tab); });
+    el('tb-navin').addEventListener('scroll', tabEdges);
+    window.addEventListener('resize', () => { tabEdges(); fitTabs(); });
+    (() => {
+        let first = 'general';
+        try {
+            const t = localStorage.getItem(TAB_KEY);
+            if (t && document.querySelector(`.tb-panel[data-panel="${t}"]`)) first = t;
+        } catch (e) { /* private window */ }
+        showTab(first);
+    })();
+
+    // The big guide cards: Stock notifications', until anything on that
+    // tab differs from a new install's (or is changed now); Custom
+    // notifications', until there is one. Then the plain Guide link.
+    let stockChanged = false;
+    function stockTouched() {
+        if (stockChanged) return true;
+        if (!state.meta || !state.rows) return false;
+        if ((state.meta.templates || []).some(t => isEdited(t.key))) return true;
+        if ((state.meta.rows || []).some(m => {
+            const d = m.default, r = state.rows[m.id];
+            return d && r && (r.enabled !== d.enabled || r.email !== d.email || r.priority !== d.priority);
+        })) return true;
+        const f = state.meta.filament_default;
+        return !!f && (String(f.filament_low_percent) !== el('nt-fl-percent').value
+            || String(f.filament_low_grams) !== el('nt-fl-grams').value
+            || !!f.filament_unknown !== el('nt-fl-unknown').checked);
+    }
+    // Push: a service with what it needs filled in (or saved), or a webhook
+    function pushReady() {
+        const v = id => el(id).value.trim();
+        const saved = p => state.has_secret && state.provider === p;
+        if (v('nt-wh-url') || state.has_webhook_url) return true;
+        switch (el('nt-provider').value) {
+            case 'ntfy': return (el('nt-use-public').checked || !!v('nt-server')) && !!v('nt-topic');
+            case 'gotify': return !!v('nt-gt-server') && (!!v('nt-gt-token') || saved('gotify'));
+            case 'pushover': return !!v('nt-po-user') && (!!v('nt-po-token') || saved('pushover'));
+            case 'telegram': return (!!v('nt-tg-token') || saved('telegram')) && !!v('nt-tg-chat');
+            case 'discord': return !!v('nt-dc-hook') || saved('discord');
+            case 'discord_dm': return (!!v('nt-dc-token') || saved('discord_dm')) && !!v('nt-dc-user');
+        }
+        return false;
+    }
+    // Email: the mail server, port, sender and recipient
+    const emailReady = () => ['nt-email-host', 'nt-email-port', 'nt-email-from', 'nt-email-to'].every(id => el(id).value.trim());
+    function updateGuides() {
+        const ready = pushReady(), mail = emailReady();
+        el('tb-push-guide').style.display = ready ? 'none' : '';
+        el('tb-push-link').style.display = ready ? '' : 'none';
+        el('tb-email-guide').style.display = mail ? 'none' : '';
+        el('tb-email-link').style.display = mail ? '' : 'none';
+        const touched = stockTouched();
+        el('tb-stock-guide').style.display = touched ? 'none' : '';
+        el('tb-stock-link').style.display = touched ? '' : 'none';
+        const some = typeof customs !== 'undefined' && customs.length > 0;
+        el('tb-custom-guide').style.display = some ? 'none' : '';
+        el('tb-custom-link').style.display = some ? '' : 'none';
+    }
+    ['change', 'input'].forEach(ev => {
+        document.querySelector('.tb-panel[data-panel="stock"]').addEventListener(ev, e => {
+            if (e.target.closest('#nt-rows, #nt-filament')) { stockChanged = true; updateGuides(); }
+        });
+        ['push', 'email'].forEach(k => document.querySelector(`.tb-panel[data-panel="${k}"]`).addEventListener(ev, updateGuides));
+    });
 
     // -- the picker: a tree, named as Klipper (or pushraker) names things.
     // An entry with more under it (or formats to pick from) has an arrow;
@@ -1320,8 +1620,16 @@
     tipBox.className = 'pr-tip';
     document.body.append(tipBox);
     let tipPinned = null, tipShown = null;
+    // The status card, as a sample for its tooltip
+    const TIP_IMAGES = { card: 'data:image/jpeg;base64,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IgIiICIiAiIgIiICIiAiIgIiICIiAiIgIiII5/VO8kSf1TvJECD1TfJSKOD1TfJSICxbWRpU5BHassieRvBrupHespUduWSHaQOiqvsk0tN1rmjT7fXmgsoshTmgknisMdFH9946NUrrMLeFvStHGIEf4iRryVfkZJJcFddLWdXdw3DccQT068lDc+7gv/2s/wDYgu1X/PmLPS9F+v7LPPQrXsBZtMxFVkeMfKwA6SCRg1+0ew80GwghwBB1BGoK+oiAiIgIiICIiAiIgIiICIiAiIgIiICIiAiIgIiICIiAiIgIiICIiAiIgIiICIiAiIgIiICIiAiIgIiICIiAiIgIiICIiAiIgIiICIiAiIgIiICIiAiIgjn9U7yRJ/VO8kQIPVN8lIo4PVN8lIgLE9D/AOa+ncT/AKjg7mn4tddVloggv1/S6U1fe3OKwt3tNdNVi3MdLPDTbDYbFJVcHNe6PeBIGnTVWKIMSpFdY9xt245mEaAMh3ND56lYVPG5KlWjrwZGHhx6hutbU9dfF71cIg+N1DQHHU6czp1X1EQEREBERAREQEREBERAREQEREBERAREQEREBERAREQEREBERAREQEREBERAREQEREBERAREQEREBERAREQEREBERAREQEREBERAREQEREBERAREQEREEc/qneSJP6p3kiBB6pvkpFHB6pvkpEBa7tLTz2Tv06OMtOoY5zXOt3Ii3i69jGg9Ne/3rYlW3b9CW6cHLcMV2zA57GNO68s5guae8c/gg1el847M7Z47DHLWsnRyUMjyy2Q6SBzP5g7roeiisR5XNbfZfGw7QX8fVqV4ZGMrBhGruv3gVj/NZ2K2yxMla3LfZmHmtKLhEkzNBqHNfpru94Vlg/8A7pbR/wDk6/8Aug8S287shkKPztkzlsPbmbXdNLEGS13u+6SRyLSeSbVuyVzbnEYall7eOr2KcsshrBpJc08uoK9fKlMyzjqGDgcHX792LhRD7wa12pfp2Ad6wtsMY3K/KRgqb7NmuDj5jxK0m48aHvQTzvzWyefw0E2cny1PJ2DXfDajaJGHTXeaWgcu9bLn9pMXs+IhkrDmyza8KGON0kj9OujQNdPetMzWGGxWVxecrXZ77pbLKkkWQcJX7rzprG7TVpHbovtkZ13yo5c4huNdYipxCL5wD/sxHrubpH82uqDdMBtFjNoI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' };
     function showTip(btn) {
         tipBox.textContent = btn.dataset.info;
+        if (btn.dataset.img && TIP_IMAGES[btn.dataset.img]) {
+            const img = document.createElement('img');
+            img.src = TIP_IMAGES[btn.dataset.img];
+            img.alt = 'A status card';
+            tipBox.append(img);
+        }
         if (btn.dataset.guide) {
             const a = document.createElement('a');
             // An anchor in pushraker's guide, or a page elsewhere
@@ -1358,8 +1666,8 @@
             };
         });
     }
-    wireTips(document.querySelector('.pr-imgwrap'));
-    wireTips(el('pr-custom'));
+    // Every ? in the editor and on the page
+    wireTips(el('pr-data'));
     wireTips(document.querySelector('.nt-body'));
 
     // -- the two text fields: the title (a line) and the contents (a text
@@ -1718,8 +2026,26 @@
     el('pr-prio').onchange = () => { if (editing) editing.priority = el('pr-prio').value; };
     wireTips(el('pr-priowrap'));
 
+    // The status card (Discord and email): the printer's state under the
+    // text. On by default; a template can change it for one notification
+    function renderCard() {
+        const provider = el('nt-provider').value;
+        const discord = el('nt-push-enabled').checked && (provider === 'discord' || provider === 'discord_dm');
+        const email = el('nt-email-enabled').checked;
+        const on = discord || email;
+        const wrap = el('pr-cardwrap'), box = el('pr-card');
+        wrap.classList.toggle('off', !on);
+        box.disabled = !on;
+        box.checked = editing.card !== false;
+        const why = !on ? 'Not used: only Discord and email show it.' : discord && email ? 'Shown on Discord and in email.' : discord ? 'Shown on Discord.' : 'Shown in email.';
+        el('pr-card-info').dataset.info = why + ' The printer\'s state under the text: status, temperatures, progress, times, layer, file. A template can turn it off: {% set card = false %}.';
+    }
+    el('pr-card').onchange = () => { if (editing) { editing.card = el('pr-card').checked; touched.add('card'); } };
+    wireTips(el('pr-cardwrap'));
+
     function fillEditor() {
         renderPriority();
+        renderCard();
         renderTopic();
         const custom = isCustom(editing.key);
         el('pr-custom').style.display = custom ? '' : 'none';
@@ -1755,20 +2081,37 @@
         renderImages();
         editorChanged();
     }
+    // The editor's red note: this notification goes nowhere (its row is
+    // off: no push or email ticked that's in use, and no webhook)
+    function showOffNote(key) {
+        const tr = isCustom(key)
+            ? el('nt-crows').querySelector(`tr[data-crow="${key.slice(7)}"]`)
+            : el('nt-rows').querySelector(`tr[data-row="${key}"]`);
+        el('pr-off-note').style.display = tr && tr.classList.contains('nt-off') ? '' : 'none';
+        el('pr-guide').href = 'https://github.com/noon92/pushraker/blob/main/docs/guide.md#'
+            + (isCustom(key) ? 'custom-notifications' : 'templates');
+    }
     async function openEditor(key) {
         const meta = tplMeta(key);
         if (!meta) return;
+        showOffNote(key);
         editing = Object.assign({ key }, effective(key));
         if (!isCustom(key)) editing.priority = (state.rows[key] || {}).priority || 'default';
         delete imgCache['camera:' + (editing.camera || '')];
         el('pr-data-title').textContent = meta.label;
         el('pr-prev').innerHTML = '';
-        el('pr-data').classList.add('open');
+        // Until everything in it is ready: a placeholder at full size, not
+        // the window appearing in parts
+        el('pr-data').classList.add('open', 'pr-ed-loading');
         document.body.classList.add('pr-locked');
-        await mountEditor();
-        fillEditor();
-        activeField = isCustom(key) && !editing.when ? 'when' : 'contents';
-        await renderPicker(await loadCatalogue(catKey(key)));
+        try {
+            await mountEditor();
+            fillEditor();
+            activeField = isCustom(key) && !editing.when ? 'when' : 'contents';
+            await renderPicker(await loadCatalogue(catKey(key)));
+        } finally {
+            el('pr-data').classList.remove('pr-ed-loading');
+        }
         // From the top (a new one: on its name)
         el('pr-data').querySelector('.pr-modal-box').scrollTop = 0;
         if (isCustom(key) && !editing.name) el('pr-cname').focus({ preventScroll: true });
@@ -1804,6 +2147,15 @@
             if (Object.keys(diff).length) tplEdits[editing.key] = diff;
             else delete tplEdits[editing.key];
             if (state.rows[editing.key]) state.rows[editing.key].priority = editing.priority;
+            // Reset: its Push and Email boxes too
+            if (editing.rowReset && state.rows[editing.key]) {
+                Object.assign(state.rows[editing.key], editing.rowReset);
+                const k = editing.key;
+                const cb = (a) => el('nt-rows').querySelector(`[data-${a}="${k}"]`);
+                if (cb('enabled')) cb('enabled').checked = editing.rowReset.enabled;
+                if (cb('email')) cb('email').checked = editing.rowReset.email;
+                updateRowDimming();
+            }
             refreshEditButtons();
             setTimeout(markDirty, 0);
         }
@@ -1888,9 +2240,15 @@
     }
     el('pr-data-reset').onclick = async () => {
         if (!editing) return;
-        const ok = await confirmReset('This notification goes back to its default title, contents and image. What you changed here is removed.');
+        const ok = await confirmReset('This notification goes back to its defaults: title, contents, image, priority, and whether it is sent by push and email. What you changed here is removed.');
         if (!ok || !editing) return;
         Object.assign(editing, tplMeta(editing.key).default);
+        const row = (state.meta.rows.find(m => m.id === editing.key) || {}).default;
+        if (row) {
+            editing.priority = row.priority;
+            editing.rowReset = { enabled: row.enabled, email: row.email };
+            if (row.enabled || row.email) el('pr-off-note').style.display = 'none';
+        }
         fillEditor();
     };
     el('pr-data-ok').onclick = () => closeEditor(true);
@@ -2097,10 +2455,13 @@
             tr.classList.toggle('nt-nopush', !p);
             tr.classList.toggle('nt-off', !p && !e && !hook);
         });
-        el('nt-table').classList.toggle('nt-no-push', !push);
-        el('nt-table').classList.toggle('nt-no-email', !email);
-        el('nt-table').querySelectorAll('[data-email], [data-cemail]').forEach(cb => { cb.disabled = !email; });
+        document.querySelectorAll('.nt-table').forEach(t => {
+            t.classList.toggle('nt-no-push', !push);
+            t.classList.toggle('nt-no-email', !email);
+            t.querySelectorAll('[data-email], [data-cemail]').forEach(cb => { cb.disabled = !email; });
+        });
         el('nt-email-info').style.display = email ? 'none' : '';
+        el('nt-cemail-info').style.display = email ? 'none' : '';
     }
 
     // The user guide, and the section of it for each push service
@@ -2428,7 +2789,11 @@
     }
 
     function updateEnabled() {
-        el('nt-root').classList.toggle('nt-disabled', !el('nt-enabled').checked);
+        const on = el('nt-enabled').checked;
+        el('nt-root').classList.toggle('nt-disabled', !on);
+        // Red, right above Save & Apply, on every tab
+        el('pr-off-all').style.display = on ? 'none' : '';
+        if (!on && el('pr-status').textContent === 'Notifications disabled') el('pr-status').textContent = '';
     }
 
     // ---- load / collect ----------------------------------------------------
@@ -2460,6 +2825,15 @@
         el('nt-auth').value = data.auth;
         el('nt-username').value = data.username;
         el('nt-name').value = data.name; { const n = data.name || (data.meta && data.meta.default_name) || ''; const h = document.querySelector('h1 > span'); if (h) h.textContent = 'Push notifications' + (n ? ' - ' + n : ''); document.title = n ? `${n} · Push notifications` : 'Push notifications'; }
+        // The printer's name in the page header and the browser tab, so
+        // each printer's page is easy to tell apart
+        {
+            const n = data.name || data.meta.default_name || '';
+            document.querySelector('h1 > span').textContent = 'pushraker' + (n ? ' - ' + n : '');
+            document.title = n ? `${n} · pushraker` : 'pushraker';
+        }
+        el('nt-console').value = data.console || 'all';
+        el('nt-mainsail-link').value = data.mainsail_link === 'shown' ? 'shown' : 'hidden';
         el('nt-name').placeholder = data.meta.default_name || 'Printer';
         el('nt-name-info').dataset.info = `Shown by default in every title, e.g. "✅ ${data.name || data.meta.default_name || 'Printer'} complete".`;
         el('nt-printer-url').value = data.printer_url;
@@ -2491,6 +2865,7 @@
                     const tr = input.closest('tr');
                     if (tr) tr.classList.add('nt-bad');
                 }
+                revealBad();
             }, 0);
         } else {
             el('nt-stored-error').innerHTML = '';
@@ -2583,6 +2958,12 @@
             };
         });
         el('pr-status').textContent = data.meta.summary || '';
+        stockChanged = false;
+        setTimeout(fitTabs, 0);
+        el('nt-ext-gcode').checked = data.external_gcode !== false;
+        if (!hooksWired) { hooksWired = true; wireHooks(); }
+        updateEnabled();
+        updateGuides();
         // During a print job: every setting applies live, nothing restarts
         el('pr-safe').classList.toggle('on', !!data.meta.busy);
         el('pr-loading').classList.add('pr-hidden');
@@ -2717,6 +3098,7 @@
             filament_low_percent: parseInt(el('nt-fl-percent').value, 10) || 0,
             filament_low_grams: parseInt(el('nt-fl-grams').value, 10) || 0,
             filament_unknown: el('nt-fl-unknown').checked,
+            external_gcode: el('nt-ext-gcode').checked,
             time_left: timeMethod(),
             progress_marks: (state.meta.progress_marks || [25, 50, 75]).some(m => el('nt-pm-' + m))
                 ? (state.meta.progress_marks || [25, 50, 75]).filter(m => el('nt-pm-' + m) && el('nt-pm-' + m).checked).join(',')
@@ -2731,7 +3113,9 @@
             webhook_enabled: webhookEnabled,
             // The printer's clock may be UTC: ETAs are shown in this browser's time zone
             timezone: el('nt-tz').value || 'browser',
+            mainsail_link: el('nt-mainsail-link').value,
             browser_timezone: BROWSER_TZ,
+            console: el('nt-console').value || 'all',
             rows, templates,
             custom: customs.map(pickCustom)
         };
@@ -2746,7 +3130,10 @@
     function showError(msg) {
         el('pr-error').textContent = msg || '';
         el('pr-error').style.display = msg ? '' : 'none';
-        if (msg) el('pr-error').scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+        if (msg) {
+            setTimeout(revealBad, 0);
+            el('pr-error').scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+        }
     }
 
     // Save and Send Test run in a popup (as Firmware Config's actions
