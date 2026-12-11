@@ -20,6 +20,7 @@ from __future__ import annotations
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
 from .. import preprint
+from . import afc, recovery
 
 
 class Frame(bytes):
@@ -71,6 +72,10 @@ class Printer:
     action_preheat_chamber: Optional[int] = None
     # Power-loss recovery: where the interrupted print's record is kept
     power_loss_env_paths: Sequence[str] = ()
+    # Without that: the firmware's own print recovery, found at Klippy
+    # ready (find_recovery; printers/recovery.py): "zmod", "kiln", "flsun",
+    # or "" for none
+    recovery = ""
     # The extruder objects, in toolhead order (nozzle checks for refills)
     extruders: List[str] = ["extruder"]
     # The printer's own toolhead map and refill (print_task_config): with
@@ -150,9 +155,47 @@ class Printer:
             self.status_fields = fields
             self.rows_unavailable = tuple(
                 r for r in self.rows_unavailable if r != "preprint_done")
+        # AFC (printers/afc.py): loads and unloads, backup lanes (infinite
+        # spool), for a printer without a toolhead map of its own
+        self.afc_lanes = afc.lanes(self.objects) \
+            if not self.toolhead_map else []
+        self.afc = afc.Tracker(self.afc_lanes) if self.afc_lanes else None
+        if self.afc_lanes:
+            fields = dict(self.status_fields)
+            for obj, f in afc.status_fields(self.afc_lanes).items():
+                fields[obj] = list(dict.fromkeys(
+                    list(fields.get(obj, [])) + f))
+            self.status_fields = fields
+            self.rows_unavailable = tuple(
+                r for r in self.rows_unavailable if r not in afc.ROWS)
 
     def has(self, obj: str) -> bool:
         return obj in self.objects
+
+    async def find_recovery(self, query: Any) -> None:
+        """A profile without power-loss recovery of its own
+        (power_loss_env_paths): whether the firmware keeps a record of the
+        print job a power cut interrupted (Zmod, Kiln OS, the FLSUN T1;
+        printers/recovery.py), which makes the Power loss recovery row
+        available. `query`: Klipper objects -> their status (async)."""
+        if self.power_loss_env_paths:
+            return
+        try:
+            self.recovery = await recovery.find(self.objects, query)
+        except Exception:
+            self.recovery = ""
+        if self.recovery:
+            self.rows_unavailable = tuple(
+                r for r in self.rows_unavailable if r != "power_loss")
+
+    async def interrupted_print(self, query: Any
+                                ) -> Optional[Dict[str, Any]]:
+        """The print job the last power cut interrupted, from the
+        firmware's record (find_recovery): {"file", "z", "duration",
+        "resume"}, or None."""
+        if not self.recovery:
+            return None
+        return await recovery.interrupted(self.recovery, query)
 
     def cameras(self) -> Dict[str, Dict[str, str]]:
         """The printer's own cameras that neither Moonraker nor the

@@ -421,6 +421,10 @@ class NotifyMatrix(NotifyBase):
         **kwargs,
     ):
         """Initialize Matrix Object."""
+        # This gets initialized after a login/registration. It is set first
+        # so __del__() still works when the setup below is refused
+        self.access_token = None
+
         super().__init__(**kwargs)
 
         # Prepare a list of rooms to connect and notify; separate
@@ -438,9 +442,6 @@ class NotifyMatrix(NotifyBase):
 
         # our user_id gets populated after a login/registration
         self.user_id = None
-
-        # This gets initialized after a login/registration
-        self.access_token = None
 
         # Our device ID assigned by the Matrix server during login
         self.device_id = None
@@ -509,10 +510,10 @@ class NotifyMatrix(NotifyBase):
         # Setup our mode
         self.mode = (
             self.template_args["mode"]["default"]
-            if not isinstance(mode, str)
+            if not isinstance(mode, str) or not mode
             else mode.lower()
         )
-        if self.mode and self.mode not in MATRIX_WEBHOOK_MODES:
+        if self.mode not in MATRIX_WEBHOOK_MODES:
             msg = f"The mode specified ({mode}) is invalid."
             self.logger.warning(msg)
             raise AppriseImproperlyConfigured(msg)
@@ -3316,6 +3317,11 @@ class NotifyMatrix(NotifyBase):
 
     def __del__(self):
         """Ensure we relinquish our token."""
+        if not self.access_token:
+            # Never logged in (or the setup was refused), so there is no
+            # token to give back
+            return
+
         if self.mode == MatrixWebhookMode.T2BOT:
             # nothing to do
             return
@@ -3325,11 +3331,7 @@ class NotifyMatrix(NotifyBase):
             # to re-use our credentials with
             return
 
-        if (
-            self.access_token is not None
-            and self.access_token == self.password
-            and not self.user
-        ):
+        if self.access_token == self.password and not self.user:
             return
 
         # Best-effort cleanup only
@@ -3452,7 +3454,11 @@ class NotifyMatrix(NotifyBase):
                 else self.pprint(self.access_token, privacy, safe="")
             ),
             port=("" if not self.port else f":{self.port}"),
-            rooms=NotifyMatrix.quote("/".join(self.rooms + self.users)),
+            # Each room and user is quoted as one path segment, so a name
+            # such as team/red is not read back as team and red
+            rooms="/".join(
+                NotifyMatrix.quote(x, safe="") for x in self.rooms + self.users
+            ),
             params=NotifyMatrix.urlencode(params),
         )
 
@@ -3518,8 +3524,9 @@ class NotifyMatrix(NotifyBase):
         if "autoverify" in results["qsd"]:
             results["autoverify"] = parse_bool(results["qsd"]["autoverify"])
 
-        # Get our mode
-        results["mode"] = results["qsd"].get("mode")
+        # Get our mode; an empty ?mode= counts as not set, so the default
+        # mode and t2bot detection below still apply
+        results["mode"] = results["qsd"].get("mode") or None
 
         # t2bot detection... look for just a hostname, and/or just a
         # user/host if we match this; we can go ahead and set the mode

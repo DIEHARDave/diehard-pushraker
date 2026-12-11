@@ -40,6 +40,10 @@ TELEGRAM_API = "https://api.telegram.org/bot"
 # added to high and max
 DISCORD_PING = ("high", "max")
 AUTH_MODES = ["none", "token", "basic"]
+# What pushraker writes in the Klipper console about its sends: every line
+# ("Sent notification ..."), only the failures (lines starting "!!"), or
+# nothing
+CONSOLE_MODES = ("all", "failures", "none")
 
 # id, label, icon, default push, default priority, image ("render",
 # "snapshot", "spool" (drawn spool picture) or None), group, default email
@@ -77,7 +81,7 @@ ROWS = [
     # bed_cool_temp: the print can come off
     ("bed_cooled", "Bed cooled", "🛏️", True, "default", "snapshot", "print",
      False),
-    ("macro", "From macros and G-code", "📣", True, "default", "snapshot",
+    ("macro", "Incoming (external) notifications", "📣", True, "default", "snapshot",
      "print", False),
     ("calibration", "Manual calibrations", "📐", True, "high", "snapshot",
      "print", False),
@@ -115,6 +119,12 @@ ROWS = [
     # job, again after a pause
     ("driver_hot", "Driver running hot", "🌡️", True, "max", "snapshot",
      "fault", True),
+    # The printer: Klipper ready after the printer was switched on (once
+    # per boot), and ready again after a Klipper restart (off by default:
+    # every RESTART and FIRMWARE_RESTART sends it)
+    ("printer_on", "Printer on", "🟢", False, "high", None, "printer", False),
+    ("klipper_restart", "Klipper restarted", "🔄", False, "default", None,
+     "printer", False),
 ]
 ROW_IDS = [r[0] for r in ROWS]
 
@@ -142,7 +152,7 @@ TEMPLATES = [
     ("complete", "complete", "Print complete", "camera", JOB_IMAGES),
     ("cancelled", "cancelled", "Print cancelled", "camera", JOB_IMAGES),
     ("bed_cooled", "bed_cooled", "Bed cooled", "render", JOB_IMAGES),
-    ("macro", "macro", "From macros and G-code", "camera", JOB_IMAGES),
+    ("macro", "macro", "Incoming (external) notifications", "camera", JOB_IMAGES),
     ("calibration", "calibration", "Manual calibrations", "camera",
      JOB_IMAGES),
     ("filament_change", "filament_change", "Filament loaded / unloaded",
@@ -159,6 +169,9 @@ TEMPLATES = [
     ("power_loss", "power_loss", "Power loss recovery", "camera",
      JOB_IMAGES),
     ("driver_hot", "driver_hot", "Driver running hot", "camera", JOB_IMAGES),
+    ("printer_on", "printer_on", "Printer on", "none", ("none", "camera")),
+    ("klipper_restart", "klipper_restart", "Klipper restarted", "none",
+     ("none", "camera")),
     ("filament_short", "filament_short", "Not enough filament", "graphic",
      SPOOL_IMAGES),
     ("filament_low", "filament_low", "Spool running low", "graphic",
@@ -171,7 +184,9 @@ TEMPLATES = [
 TEMPLATE_KEYS = [t[0] for t in TEMPLATES]
 TEMPLATE = {t[0]: t for t in TEMPLATES}
 TEMPLATE_FIELDS = ("title", "contents", "image", "camera", "remaining",
-                   "topic")
+                   "card", "topic")
+# Template fields that are yes/no (true|false in pushraker.conf)
+BOOL_TEMPLATE_FIELDS = ("remaining", "card")
 # A notification's own topic (ntfy: a topic on the same server; Telegram:
 # a topic of the chat, by ID, in groups with topics on); "": the default.
 # Other services have none.
@@ -266,14 +281,21 @@ STRING_FIELDS = ("provider", "server", "topic", "auth", "username",
                  "complete_objects",
                  "email_host",
                  "email_security", "email_username", "email_from",
-                 "email_to", "progress_marks", "time_left")
+                 "email_to", "progress_marks", "time_left", "console",
+                 "mainsail_link")
 # Free text with line breaks (stored with \n escaped)
 SECRET_FIELDS = ("secret", "email_password", "webhook_url")
 INT_FIELDS = ("layers_complete", "email_port", "filament_low_percent",
               "filament_low_grams", "driver_temp", "report_interval",
               "bed_cool_temp", "upcoming_pause_layers")
 BOOL_FIELDS = ("enabled", "push_enabled", "email_enabled", "webhook_enabled",
-               "filament_unknown")
+               "filament_unknown", "external_gcode")
+# Incoming webhooks: each program's secret URL, by the name it was given
+# (in pushraker.secrets as JSON, never in pushraker.conf or a backup)
+HOOKS_KEY = "incoming_webhooks"
+RX_HOOK_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9 _.-]{0,39}")
+# event.source for anything sent with G-code
+GCODE_SOURCE = "gcode"
 # Settings the form fills in for common providers
 EMAIL_PRESETS = {
     "gmail": {"label": "Gmail", "host": "smtp.gmail.com", "port": 587,
@@ -392,6 +414,8 @@ def _defaults(name: str) -> Dict[str, Any]:
         # from (browser_timezone); or a time zone of its own
         "timezone": "browser",
         "browser_timezone": "",
+        # The Klipper console lines about sends: all, failures or none
+        "console": "all",
         "layers_complete": 2,
         # Print-by-object: "layer N complete" and "Print complete" for
         # each object, or once per print job
@@ -401,11 +425,18 @@ def _defaults(name: str) -> Dict[str, Any]:
         "filament_low_percent": 10,
         "filament_low_grams": 50,
         "filament_unknown": True,
+        # External notifications: G-code and macros may send them (the
+        # incoming webhooks have their own URLs)
+        "external_gcode": True,
+        "hooks": [],
         # The Progress row: which of 25, 50, 75 % it reports
         "progress_marks": "25,50,75",
         # Time-left method (component.TIME_METHODS and the printer's own);
         # "" for the printer's default
         "time_left": "",
+        # "Push notifications" in Mainsail's sidebar (sidebar.py): shown,
+        # hidden (off by default: it writes to Mainsail's config folder)
+        "mainsail_link": "hidden",
         "driver_temp": 105,     # °C, X or Y stepper driver (row: driver_hot)
         "bed_cool_temp": 40,    # °C, the bed after a print (row: bed_cooled)
         # layers before a pause in the file (row: upcoming_pause)
@@ -471,7 +502,7 @@ CUSTOM_DEFAULT = {
     "title": "🔔 {{ machine.name }} {{ event.name }}",
     # Empty: the editor shows an example; sent empty, the title stands alone
     "contents": "",
-    "image": "camera", "camera": "", "topic": "",
+    "image": "camera", "camera": "", "topic": "", "card": True,
     "repeat": "change", "repeat_minutes": 10, "evaluate": "poll",
 }
 
@@ -537,6 +568,7 @@ def clean_custom(items: Any, strict: bool = False) -> List[Dict[str, Any]]:
                 raise ConfigError(f"{name}: a topic is up to 64 letters, "
                                   "digits, - and _")
             c["topic"] = topic
+            c["card"] = bool(raw.get("card", c["card"]))
             repeat = str(raw.get("repeat") or "change")
             if repeat not in CUSTOM_REPEATS:
                 raise ConfigError(f"{name}: no such repeat")
@@ -588,6 +620,7 @@ def custom_lines(s: Dict[str, Any]) -> List[str]:
                   f"image: {c['image']}",
                   f"camera: {c['camera']}",
                   f"topic: {c['topic']}",
+                  f"card: {'true' if c['card'] else 'false'}",
                   "repeat: " + (str(c["repeat_minutes"])
                                 if c["repeat"] == "minutes"
                                 else c["repeat"])]
@@ -612,6 +645,8 @@ def parse_custom(cfg: Any) -> List[Dict[str, Any]]:
         for key in ("image", "camera", "topic"):
             if key in sec:
                 c[key] = sec.get(key).strip()
+        if "card" in sec:
+            c["card"] = sec.get("card").strip().lower() == "true"
         if "evaluate" in sec:
             c["evaluate"] = sec.get("evaluate").strip().lower()
         repeat = (sec.get("repeat") or "change").strip().lower()
@@ -657,7 +692,8 @@ def section_lines(s: Dict[str, Any]) -> List[str]:
     lines.append("# defaults: <notification>_title, _contents, _image "
                  "(none|render|camera|graphic),")
     lines.append("# _camera (a Moonraker webcam name), _remaining "
-                 "(true|false: filament left on the graphic), _topic "
+                 "(true|false: filament left on the graphic), _card "
+                 "(true|false: the status card on Discord and email), _topic "
                  "(ntfy, Telegram)")
     for key in TEMPLATE_KEYS:
         t = s["templates"].get(key) or {}
@@ -665,7 +701,7 @@ def section_lines(s: Dict[str, Any]) -> List[str]:
             if field not in t:
                 continue
             v = t[field]
-            v = ("true" if v else "false") if field == "remaining" else \
+            v = ("true" if v else "false") if field in BOOL_TEMPLATE_FIELDS else \
                 escape_text(v) if field in ("title", "contents") else v
             lines.append(f"{key}_{field}: {v}")
     lines += custom_lines(s)
@@ -723,7 +759,7 @@ def parse_section(sec: Any, s: Dict[str, Any]) -> Dict[str, Any]:
             if raw is None:
                 continue
             raw = raw.strip()
-            if field == "remaining":
+            if field in BOOL_TEMPLATE_FIELDS:
                 t[field] = raw.lower() == "true"
             elif field in ("title", "contents"):
                 t[field] = unescape_text(raw)
@@ -825,6 +861,7 @@ class Store:
             s["secret"] = s["secret_for"] = ""
         if s["email_password"] and not s["email_password_for"]:
             s["email_password_for"] = email_scope(s)
+        s["hooks"] = clean_hooks(secrets.get(HOOKS_KEY))
         self._stamp = self.stamp()
         return s
 
@@ -835,6 +872,8 @@ class Store:
                         ("email_password_for", "email_password")):
             if s.get(key) and s.get(of):
                 secrets[key] = s[key]
+        if s.get("hooks"):
+            secrets[HOOKS_KEY] = json.dumps(s["hooks"])
         cfg = configparser.RawConfigParser(strict=False, interpolation=None)
         if secrets:
             cfg.add_section(SECRETS_SECTION)
@@ -881,6 +920,26 @@ class Store:
         except OSError:
             pass
         os.replace(tmp, path)
+
+
+def clean_hooks(raw: Any) -> List[Dict[str, str]]:
+    """The incoming webhooks as stored (a JSON list of {name, key}): the
+    well-formed ones, each name once."""
+    try:
+        items = json.loads(raw) if isinstance(raw, str) else raw
+    except ValueError:
+        return []
+    out: List[Dict[str, str]] = []
+    seen: Set[str] = set()
+    for h in items if isinstance(items, list) else []:
+        if not isinstance(h, dict):
+            continue
+        name, key = str(h.get("name") or ""), str(h.get("key") or "")
+        if RX_HOOK_NAME.fullmatch(name) and len(key) >= 32 and \
+                name.lower() not in seen and name.lower() != GCODE_SOURCE:
+            seen.add(name.lower())
+            out.append({"name": name, "key": key})
+    return out
 
 
 def _read_ini_or_json_section(path: str, section: str) -> Dict[str, str]:
@@ -1087,10 +1146,19 @@ def validate(data: Dict[str, Any], current: Dict[str, Any],
         raise ConfigError("Invalid camera")
     if s["layers_complete"] not in (1, 2, 3):
         raise ConfigError("Layer must be 1, 2 or 3", "layers_complete")
+    s["console"] = s["console"].lower() or "all"
+    if s["console"] not in CONSOLE_MODES:
+        raise ConfigError("Klipper console: all, failures or none",
+                          "console")
     for key in ("first_layer_objects", "complete_objects"):
         if s[key] not in ("each", "once"):
             raise ConfigError("When printing by object: once per object "
                               "or once per print job")
+    if not s["mainsail_link"]:
+        s["mainsail_link"] = "hidden"
+    if s["mainsail_link"] not in ("shown", "hidden"):
+        raise ConfigError("Mainsail sidebar link: shown or hidden",
+                          "mainsail_link")
     events = [e for e in s["filament_change_events"].split(",") if e]
     if any(e not in ("loaded", "unloaded") for e in events):
         raise ConfigError("Filament loaded / unloaded: loaded, unloaded")
@@ -1221,7 +1289,7 @@ def template_default(key: str) -> Dict[str, Any]:
     title, contents = defaults.default(key) or ("", "")
     return {"title": title, "contents": contents,
             "image": TEMPLATE[key][3], "camera": "", "remaining": True,
-            "topic": ""}
+            "card": True, "topic": ""}
 
 
 def clean_templates(tpls: Dict[str, Any],
@@ -1638,7 +1706,7 @@ def reset(s: Dict[str, Any], fresh: Dict[str, Any],
     fresh = json.loads(json.dumps(fresh))
     if "all" in sections:
         keys: List[str] = [k for k in fresh if k not in SECRET_FIELDS
-                           + ("secret_for", "email_password_for")]
+                           + ("secret_for", "email_password_for", "hooks")]
         forget = list(SECRET_FIELDS)
     else:
         keys = [k for x in sections for k in RESET_SECTIONS[x][0]]
@@ -1669,7 +1737,8 @@ def backup(s: Dict[str, Any], version: str, created: str,
     "from": the pushraker and the printer model it was made on (what
     Restore compares)."""
     out = json.loads(json.dumps(s))
-    for key in SECRET_FIELDS + ("secret_for", "email_password_for"):
+    for key in SECRET_FIELDS + ("secret_for", "email_password_for",
+                                "hooks"):
         out.pop(key, None)
     if not out.get("camera_none"):
         out.pop("camera_none", None)
@@ -2063,6 +2132,7 @@ def render_options(s: Dict[str, Any], env: Env) -> Dict[str, str]:
     if cam and cam.get("snapshot"):
         out["snapshot_url"] = cam["snapshot"]
     out["layers_complete"] = str(s["layers_complete"])
+    out["console"] = s["console"]
     out["complete_objects"] = s["complete_objects"]
     out["first_layer_objects"] = s["first_layer_objects"]
     if "filament_change" in rows:
@@ -2080,6 +2150,8 @@ def render_options(s: Dict[str, Any], env: Env) -> Dict[str, str]:
         out["timezone"] = tz
     if s["time_left"]:
         out["time_left"] = s["time_left"]
+    out["external_gcode"] = "true" if s.get("external_gcode", True) \
+        else "false"
     if any(r in rows for r in SPOOLMAN_ROWS) and env.spoolman_url:
         out["spoolman_url"] = env.spoolman_url
         out["filament_low_percent"] = str(s["filament_low_percent"])
@@ -2289,12 +2361,18 @@ def public_view(s: Dict[str, Any], env: Env, busy: bool,
     out.pop("secret_for", None)
     out.pop("email_password_for", None)
     out.pop("camera_none", None)
+    # The incoming webhooks' keys: only through /server/pushraker/hooks
+    out.pop("hooks", None)
     out["meta"] = {
         "version": version,
         # A stock notification's own settings, for its file (Export)
         "row_options": {k: list(v) for k, v in ROW_OPTIONS.items()},
         "rows": [{"id": r[0], "label": r[1], "icon": r[2],
                   "image": r[5], "group": r[6],
+                  # A new install's push, priority and email (the
+                  # editor's Reset)
+                  "default": {"enabled": r[3], "priority": r[4],
+                              "email": r[7]},
                   "available": r[0] not in env.rows_unavailable
                   and r[0] not in env.rows_missing,
                   # Left off the page when the hardware isn't there, or
@@ -2317,6 +2395,9 @@ def public_view(s: Dict[str, Any], env: Env, busy: bool,
                       for t in TEMPLATES],
         "title_max": TITLE_MAX, "contents_max": CONTENTS_MAX,
         "custom_default": CUSTOM_DEFAULT, "custom_max": CUSTOM_MAX,
+        # A new install's (the Stock notifications tab's guide card)
+        "filament_default": {k: defaults()[k] for k in (
+            "filament_low_percent", "filament_low_grams", "filament_unknown")},
         "backup": backup_targets(s),
         "priorities": PRIORITIES,
         "providers": PROVIDERS,
