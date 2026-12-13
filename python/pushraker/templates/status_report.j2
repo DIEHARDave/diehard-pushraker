@@ -1,6 +1,11 @@
 {{ job.file }}
+{# Progress and layer: left out when the status card shows them #}
+{% if not event.card %}
 {{ job.progress|round|int }}% complete{% if job.objects.by_object and job.objects.current %}, {{ job.objects.current }}{% endif %}{% if job.layer %}, layer {{ job.layer }}{% if job.layers %} of {{ job.layers }}{% endif %}{% endif %}.
-{# Time left by the estimation method chosen in settings; the ETA needs the time zone #}
+{% elif job.objects.by_object and job.objects.current %}
+{{ job.objects.current }}
+{% endif %}
+{# Time left by the estimation method chosen in settings; the ETA needs the time zone, and is left out when the status card shows it #}
 {% if job.time.remaining %}
-~{{ job.time.remaining }} left{% if job.time.eta %}, ETA {{ job.time.eta }}{% endif %}
+~{{ job.time.remaining }} left{% if job.time.eta and not event.card %}, ETA {{ job.time.eta }}{% endif %}
 {% endif %}

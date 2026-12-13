@@ -1,0 +1,304 @@
+Metadata-Version: 2.4
+Name: pushraker
+Version: 0.4.5
+Summary: Push notifications for Klipper printers: a Moonraker component with pictures, sent through Apprise (ntfy, Pushover, Telegram, Discord, webhooks, email)
+Author: noon92
+License-Expression: GPL-3.0-or-later
+Project-URL: Homepage, https://github.com/noon92/pushraker
+Project-URL: Issues, https://github.com/noon92/pushraker/issues
+Keywords: klipper,moonraker,notifications,ntfy,apprise,3d-printing
+Classifier: Programming Language :: Python :: 3
+Classifier: Operating System :: POSIX :: Linux
+Classifier: Topic :: System :: Monitoring
+Requires-Python: >=3.9
+Description-Content-Type: text/markdown
+License-File: LICENSE
+Requires-Dist: apprise>=1.2
+Requires-Dist: requests
+Requires-Dist: Pillow>=8.2
+Requires-Dist: jinja2>=3.0
+Dynamic: license-file
+
+# pushraker
+
+Push notifications for 3D printers running Klipper and Moonraker.
+
+- **Notifications:** print started, paused, resumed, complete, cancelled,
+  progress, first layer, errors, shutdowns.
+- **Pictures:** camera snapshot or model preview.
+- **Snapmaker U1 also gets:** power-loss recovery, chamber temperature,
+  filament (Spoolman, backup spools, MMUs).
+- **Sent to:** ntfy, Pushover, Gotify, Telegram, Discord, a webhook, email
+  (through [Apprise](https://github.com/caronc/apprise)).
+- **Set up** on its own web page. Changes apply at once: no Moonraker or
+  Klipper restart.
+
+<img width="340" alt="An error notification in the ntfy app: a foreign object on the print bed, with the printer's own text and a camera snapshot" src="docs/screenshots/ntfy-error-foreign-object.png" /><br>
+<sub>Error notification</sub>
+
+**Every notification is editable.** Title, contents and image are Jinja
+templates, edited on the settings page with a live preview. They can use
+Klipper's values and pushraker's own (print job, toolheads, filament,
+queue). You can write your own notifications too: sent on a condition you
+set, or from a macro.
+
+<img width="760" alt="The editor for Print started: title, contents, the values they can use, the image, and a preview" src="docs/screenshots/editor-print-started.png" /><br>
+<sub>Notification template editor</sub>
+
+Built into the
+[Snapmaker U1 Extended Firmware](https://github.com/paxx12-snapmaker-u1/SnapmakerU1-Extended-Firmware),
+where it started as the Push Notifications feature.
+
+**Documentation:**
+- [User guide](docs/guide.md): setup, every notification, templates, backups.
+- [Template values](docs/values.md), and [which printer has which](docs/values-by-printer.md).
+- [Notification files](docs/notification-files.md): share or import one
+  notification as a file. Includes a
+  [prompt for an AI assistant](docs/notification-files.md#writing-one-with-an-ai-assistant)
+  to write one for you.
+- [Porting guide](docs/porting-guide.md): adding another printer.
+
+**Questions, problems, ideas:** the
+[pushraker channel](https://discord.com/channels/1086575708903571536/1561488591228510308)
+on the Snapmaker Discord. [Join the server](https://discord.com/invite/snapmaker-official-1086575708903571536)
+first, or the link won't open.
+
+## Supported printers
+
+Tested on two printers:
+
+| Printer | How it's installed | Settings page |
+|---|---|---|
+| Snapmaker U1 | Built into the [Snapmaker U1 Extended Firmware](https://github.com/paxx12-snapmaker-u1/SnapmakerU1-Extended-Firmware) | `http://<printer>/notifications/` |
+| Snapmaker U1, stock firmware | With [Bespok3d](https://bespok3d.app/) ([below](#install-with-bespok3d-snapmaker-u1-on-stock-firmware)) | `http://<printer>/server/pushraker/page` |
+| Creality Hi | Stock firmware; one command over SSH ([below](#install-on-the-creality-hi)) | `http://<printer>:7125/server/pushraker/page` |
+
+**Other printers are untested.** They get the generic profile, written
+for stock Klipper. What differs between printers lives in
+`src/pushraker/printers/`. To add a printer, see the
+[porting guide](docs/porting-guide.md).
+
+### Features by printer
+
+| Feature | Snapmaker U1 | Creality Hi |
+|---|---|---|
+| Print started/paused/resumed/complete/cancelled, progress, status reports, errors, Klipper shutdown, notifications from macros | ✅ | ✅ |
+| Camera picture | ✅ | ✅ from the printer's own camera |
+| Live Camera link | ✅ | ✅ |
+| Model preview, time left and ETA | ✅ | ✅ |
+| Layers (first layer, layer complete, upcoming pause) | ✅ | ✅ |
+| Pre-print calibrations | ✅ listed in *Print started*, reported when done | ✅ reported when done |
+| Bed cooled | ✅ | ✅ |
+| Chamber temperature, driver temperature | ✅ | ❌ no such hardware |
+| Filament: toolhead map, backup spools, MMU slots | ✅ | ❌ |
+| Filament: Spoolman (not enough, running low) | ✅ | ➖ with Spoolman |
+| Coded warnings, touchscreen calibrations, power-loss recovery | ✅ | ❌ |
+| Printer on, Klipper restarted | ✅ | ✅ |
+| Print-end and cancel snapshots | ✅ | ❌ ¹ |
+| Per-object notifications, excluded objects | ✅ | ✅ |
+| Printer URL filled in on first setup | ✅ its web UI | ✅ Fluidd (port 4408) |
+
+¹ *Print complete* and *Print cancelled* are still sent; the picture is
+taken after the printer has parked.
+
+Full chart: [Features by printer](docs/guide.md#features-by-printer) in the guide.
+
+<img width="520" alt="A sample of Not enough filament by email, with the spools the printer would refill from" src="docs/screenshots/email-not-enough-filament.png" /><br>
+<sub>Not enough filament notification, by email</sub>
+
+**Status: 0.4.5.** In use on the Snapmaker U1 since the first release.
+Creality Hi support is new in 0.4. Notifications a printer can't send are
+off and hidden; `pushraker.conf` can still turn one on.
+
+## Requirements
+
+The installer checks these:
+
+- **Moonraker** with its `job_state` component (in Moonraker since
+  November 2021; the Creality Hi's has it).
+- **Python** 3.7 or newer (3.9 for `pip install`), with apprise 1.2+,
+  Jinja2 3.0+ and requests.
+- **Pillow** 8.2+ is optional with the SSH installer (pip installs it).
+  Without it: no spool pictures or model previews.
+
+## Install with Bespok3d (Snapmaker U1 on stock firmware)
+
+[Bespok3d](https://bespok3d.app/) adds plugins to a printer on stock
+firmware. Nothing is flashed.
+
+1. Set up the [Bespok3d app](https://bespok3d.app/) with your printer.
+   Turn on **Advanced mode** on the printer's screen (Settings >
+   Maintenance > Advanced Mode).
+2. Install **pushraker** from the app's store, with the printer idle.
+   ([Its page on bespok3d.app](https://bespok3d.app/docs/plugins/pushraker/).)
+3. Open **Notifications** from the printer's links in the app, or
+   `http://<printer>/server/pushraker/page`.
+
+Good to know:
+
+- **Print-end and cancel pictures** are taken before the printer parks, as
+  on the extended firmware. A small Klipper extra runs pushraker's macros
+  at the start of `PRINT_END` and `CANCEL_PRINT`; the printer's own macros
+  aren't changed.
+- **Uninstalling** from the app removes everything except your settings
+  (`pushraker.conf`).
+- **After a firmware update**, press **Recover** in the app.
+- **Without the store:** download `pushraker-bespok3d-<version>.b3` from the
+  [latest release](https://github.com/noon92/pushraker/releases/latest)
+  and drop it on the app window. It shows as "unknown publisher" (that
+  file isn't signed). The `-signed.b3` file only installs from the store.
+- **Source:** [`bespok3d/`](bespok3d/).
+
+## Install on the Creality Hi
+
+Turn on root access in the printer's settings, log in over SSH as `root`,
+and run:
+
+```sh
+python3 -c "import urllib.request as u; exec(u.urlopen('https://raw.githubusercontent.com/noon92/pushraker/main/install.py').read())"
+```
+
+What the installer (`install.py`) does:
+
+- Finds the running Moonraker and checks the requirements.
+- Leaves the printer's own Python packages alone.
+- Downloads pushraker from PyPI (sha256 checked) into
+  `/mnt/UDISK/pushraker-install`. It never deletes a folder it didn't make.
+- Adds `/usr/share/moonraker/components/pushraker.py` and a `[pushraker]`
+  section in `/usr/share/moonraker/moonraker.conf` (backed up first as
+  `moonraker.conf.bak-pushraker`).
+- Restarts Moonraker (never while printing) and checks pushraker loaded.
+- Prints the settings page's address:
+  `http://<printer>:7125/server/pushraker/page`. Moonraker serves it; no
+  web server change.
+
+Settings are kept in `/mnt/UDISK/printer_data/config/pushraker.conf`.
+Klipper's configuration and Creality's macros are left alone.
+
+**After a firmware update, or to update pushraker:** run the same command
+again. Settings are kept.
+
+**Options** go after the command (`python3 -c "..." --uninstall`):
+
+- `--uninstall`: removes pushraker, even when Moonraker no longer starts.
+  `--purge` also removes the settings.
+- `--version X`, `--wheel FILE`, `--name`, `--no-restart`.
+- `python3 install.py --help` lists them all.
+
+How it works on the Hi: see [Creality Hi](docs/guide.md#creality-hi) in
+the guide. In short, it works with Creality's older Moonraker and Apprise,
+reads the preview, estimate and filament from the G-code file, takes
+layers from Creality's own count, and takes pictures from the Hi's camera
+through the firmware's ffmpeg.
+
+The installer should also find Moonraker on other printers whose Moonraker
+came with the firmware, but it has only been tested on the Hi.
+
+## Install with pip (untested)
+
+Not yet tested on a printer. For a printer where you installed Moonraker
+yourself:
+
+```sh
+pip install pushraker            # into the Python Moonraker runs with
+python -m pushraker install      # ~/moonraker and ~/printer_data by default
+```
+
+Then restart Moonraker and Klipper.
+
+What `install` does:
+
+- Puts a one-file shim into Moonraker's `components/` folder.
+- Adds `[pushraker]` to `moonraker.conf`.
+- Includes the Klipper macro file from `printer.cfg` (`--no-klipper` skips
+  it).
+
+pushraker writes `printer_data/config/pushraker.conf` at its first start.
+
+**Settings page:** `/server/pushraker/page` on Moonraker's port (7125
+unless `moonraker.conf` sets another).
+
+**Snapshots before parking:** call `_PRINT_END_NTFY` at the start of your
+`PRINT_END` macro and `_CANCEL_PRINT_NTFY` at the start of `CANCEL_PRINT`.
+(The U1 extended firmware does this through its hook system.)
+
+**Options:** `python -m pushraker install --help` lists paths and options
+(include directories, the printer's default name, the error-code index
+link, moving settings over from an INI section).
+
+**Uninstall:** `python -m pushraker uninstall`. `--purge` also removes the
+settings and secrets.
+
+**Optional: serve the page from nginx**, the one that serves Fluidd or
+Mainsail. The page's folder is `src/pushraker/web/` (find it with `python
+-c "import pushraker, os; print(os.path.dirname(pushraker.__file__) +
+'/web')"`):
+
+```nginx
+location /notifications/ {
+    alias /path/to/site-packages/pushraker/web/;
+    index index.html;
+}
+```
+
+Then open `http://<printer>/notifications/`.
+
+- The page reaches Moonraker through that nginx's `/server/` proxy.
+- Without a proxy it uses Moonraker's own port. That needs the page's
+  origin in `cors_domains` under `[authorization]` in `moonraker.conf`.
+- With Moonraker's authorization on, the page asks for an API key the
+  first time.
+
+## Where things live on the printer
+
+- `printer_data/config/pushraker.conf`: the settings, a plain INI file
+  (also editable by hand; the component re-reads it when it changes).
+- `printer_data/pushraker.secrets`: tokens and passwords, mode 0600,
+  outside the config folder so Moonraker never serves it.
+- Moonraker endpoints: `GET /server/pushraker/page` (the settings page),
+  `GET/POST /server/pushraker/config`, `POST /server/pushraker/test`,
+  `GET /server/pushraker/status`, `POST /server/pushraker/backup`, and the
+  page's helpers (`objects`, `preview`, `preview_image`, `codemirror`,
+  `codemirror_js`); all but the page also under
+  `/server/push_notifications/`, the 0.1 names.
+
+## Layout
+
+- `src/pushraker/component.py` — the Moonraker component
+- `src/pushraker/settings.py` — the settings: validation, storage, the
+  Apprise URLs built from them
+- `src/pushraker/printers/` — what differs between printers, one module
+  per printer: `snapmaker_u1.py`, `creality.py` (the Creality Hi); the
+  generic `Printer` in `__init__.py`
+- `src/pushraker/compat.py` — older Moonraker versions
+- `src/pushraker/discover.py` — camera servers and web pages on the printer
+- `src/pushraker/preprint.py` — pre-print calibrations from stock Klipper
+- `src/pushraker/gmeta.py`, `src/pushraker/thumbs.py` — estimate, layers,
+  filament and the render from the G-code file itself
+- `src/pushraker/ntfy.py` — ntfy with an access token on Apprise versions
+  that can't send one
+- `src/pushraker/values.py`, `values_map.py` — the values a template uses,
+  and which printers have them (`values_map.py` and `docs/values*.md` are
+  generated by `tests/gen_values.py`)
+- `src/pushraker/images.py` — spool pictures (Pillow)
+- `src/pushraker/email_html.py`, `src/pushraker/discord.py` — email card,
+  Discord senders
+- `src/pushraker/web/index.html` — the settings page
+- `src/pushraker/klipper/pushraker.cfg` — the Klipper macro file
+- `src/pushraker/__main__.py` — `python -m pushraker install|uninstall|status`
+- `install.py` — the one-line install over SSH (standard library only; not
+  part of the package)
+- `docs/guide.md` — the user guide
+- `docs/porting-guide.md` — bringing pushraker to another printer
+- `tests/` — `python tests/test_pushraker.py` (the component against a
+  stand-in Moonraker; also runs `test_settings.py`)
+- `tests/test_install.py` — install.py against a fake `/proc` (also run by
+  `test_pushraker.py`)
+- `tests/check_deps.py` — whether pushraker works with the Apprise, Pillow and
+  Jinja2 of a printer's Python, without sending anything: copy it and the
+  package to the printer and run `<Moonraker's python> check_deps.py <dir
+  holding pushraker/>`
+
+## License
+
+GPL-3.0-or-later.
