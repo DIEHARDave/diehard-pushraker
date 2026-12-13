@@ -2824,7 +2824,7 @@
         el('nt-topic').value = data.topic;
         el('nt-auth').value = data.auth;
         el('nt-username').value = data.username;
-        el('nt-name').value = data.name; { const n = data.name || (data.meta && data.meta.default_name) || ''; const h = document.querySelector('h1 > span'); if (h) h.textContent = 'Push notifications' + (n ? ' - ' + n : ''); document.title = n ? `${n} · Push notifications` : 'Push notifications'; }
+        el('nt-name').value = data.name;
         // The printer's name in the page header and the browser tab, so
         // each printer's page is easy to tell apart
         {

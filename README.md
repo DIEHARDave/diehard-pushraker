@@ -349,6 +349,33 @@ On every printer, the notification settings are in
 `printer_data/pushraker.secrets` (outside the config folder, never served).
 Uninstalling keeps both, so a reinstall picks them up again.
 
+## What is pushraker's and what is this plugin's
+
+Most of what this plugin first added is now part of pushraker itself.
+With pushraker 0.4.5:
+
+- **pushraker's own:** Printer on, Klipper restarted, Print interrupted
+  (power loss recovery on Zmod, Kiln OS and the T1), the AFC notices
+  (filament loaded / unloaded, backup spool), the Klipper console setting,
+  and the Discord status card (set per notification on its page). They are
+  rows and settings on pushraker's page and in the screen plugin's
+  Notifications tab.
+- **This plugin turns its own copies off** when the vendored pushraker has
+  them (it reads pushraker's list of notifications), so nothing is sent
+  twice. At the first start it copies what was set on its own page into
+  pushraker.conf once (state `native_migrated` in
+  `.pushraker_updates.json`).
+- **Still this plugin's:** the software update notices (with the Discord
+  Update buttons and the LAN confirm page), the settings page on a port of
+  its own, the Mainsail sidebar link, the installers for Kiln OS, Zmod and
+  the T1, and the screen plugin.
+- **Not sent any more:** "lane ran out, no backup lane" for AFC. pushraker
+  doesn't have it, because AFC doesn't publish that state yet.
+
+`python tools/vendor.py` refills `python/` from PyPI (latest pushraker, or
+a version given as the first argument; `--git URL@ref` or `--wheel FILE`
+for a build that isn't on PyPI).
+
 ## Updates
 
 Fluidd or Mainsail, Software Updates: **diehard-pushraker**. Kiln OS:
