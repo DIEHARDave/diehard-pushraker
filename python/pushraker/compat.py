@@ -177,3 +177,19 @@ def register_page(server: Any, path: str, callback: Callable[..., Any]
     if "auth_required" in params:
         kw["auth_required"] = False
     server.register_endpoint(path, ["GET"], callback, **kw)
+
+
+def register_open(server: Any, path: str, callback: Callable[..., Any]
+                  ) -> None:
+    """A POST endpoint that needs no Moonraker login (auth_required=False,
+    on Moonraker releases that have it): the incoming webhooks, which
+    check their own key. On older releases it falls back to Moonraker's
+    normal authorization."""
+    kw: Dict[str, Any] = {"transports": ["http"]}
+    try:
+        params = inspect.signature(server.register_endpoint).parameters
+    except (TypeError, ValueError):
+        params = {}  # type: ignore[assignment]
+    if "auth_required" in params:
+        kw["auth_required"] = False
+    server.register_endpoint(path, ["POST"], callback, **kw)
