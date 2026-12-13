@@ -1061,6 +1061,50 @@ run(settle())
 check(len(afc_sent) == 1 and afc_sent[0][1] == "🧵 AD5X-2: lane1 ran out" and
       "No backup lane" in afc_sent[0][2], f"lane ran out, once: {afc_sent}")
 afc_sent.clear()
+
+
+class SpoolPush:
+    name = "AD5X-2"
+    spoolman_url = "http://spoolman:7912/"
+
+
+class SpoolResp:
+    status_code = 200
+
+    def json(self):
+        return {"id": 7, "remaining_weight": 359.4}
+
+
+class SpoolHttp:
+    """Spoolman: spool 7 has 359 g left; anything else fails."""
+    urls = []
+
+    async def get(self, url, enable_cache=True):
+        self.urls.append(url)
+        if url.endswith("/spool/7"):
+            return SpoolResp()
+        raise RuntimeError("down")
+
+
+sv.comps["pushraker"] = SpoolPush()
+sv.comps["http_client"] = SpoolHttp()
+run(up({"print_stats": {"state": "complete"}}))
+run(up({"AFC_lane lane1": {"spool_id": 7}}))
+run(up({"AFC": {"current_load": None}}))
+run(up({"AFC": {"current_load": "lane1"}}))
+run(settle())
+check(len(afc_sent) == 2 and SpoolHttp.urls[-1] ==
+      "http://spoolman:7912/api/v1/spool/7" and
+      afc_sent[1][2] == "lane1 (T0): PLA Basic Black, 359 g left",
+      f"with a spool ID: Spoolman's weight, not AFC's 820 g: {afc_sent}")
+afc_sent.clear()
+run(up({"AFC_lane lane1": {"spool_id": 8}}))
+run(up({"AFC": {"current_load": None}}))
+run(up({"AFC": {"current_load": "lane1"}}))
+run(settle())
+check(afc_sent[1][2] == "lane1 (T0): PLA Basic Black, 820 g left",
+      f"Spoolman unreachable: AFC's weight: {afc_sent}")
+afc_sent.clear()
 c.power["afc_filament"] = {"push": False, "email": False}
 run(up({"print_stats": {"state": "complete"}}))
 run(up({"AFC": {"current_load": None}}))

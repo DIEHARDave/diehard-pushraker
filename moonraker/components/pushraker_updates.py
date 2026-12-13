@@ -69,7 +69,7 @@ import socket
 import sys
 import time
 import urllib.parse
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 LOG = "[pushraker_updates]"
 VERSION = 1
@@ -266,12 +266,15 @@ def afc_lane_name(obj: str, lane: Dict[str, Any]) -> str:
     return f"{short} ({tools})" if tools else short
 
 
-def afc_filament(lane: Dict[str, Any]) -> str:
-    """The filament in a lane, and how much is left when AFC knows."""
+def afc_filament(lane: Dict[str, Any],
+                 left: Optional[float] = None) -> str:
+    """The filament in a lane, and how much is left: `left` (Spoolman's
+    remaining weight) when given, else the weight AFC keeps for the lane,
+    which AFC doesn't always bring up to date between prints."""
     name = str(lane.get("filament_name") or "").strip() or " ".join(
         str(x) for x in (lane.get("material"), lane.get("color")) if x)
     try:
-        grams = float(lane.get("weight") or 0)
+        grams = float(left if left is not None else lane.get("weight") or 0)
     except (TypeError, ValueError):
         grams = 0
     left = f"{grams:.0f} g left" if grams > 0 else ""
@@ -1302,6 +1305,44 @@ class PushrakerUpdates:
         self._afc_printing = (status.get("print_stats") or {}).get(
             "state") in ("printing", "paused")
 
+    async def _afc_fil(self, lane: Dict[str, Any]) -> str:
+        """afc_filament with Spoolman's remaining weight when the lane has a
+        spool and pushraker reaches Spoolman; else AFC's own weight."""
+        left = None
+        try:
+            sid = int(lane.get("spool_id") or 0)
+        except (TypeError, ValueError):
+            sid = 0
+        url = self._spoolman_url() if sid else ""
+        if url:
+            try:
+                http = self.server.lookup_component("http_client")
+                resp = await http.get(f"{url}/api/v1/spool/{sid}",
+                                      enable_cache=False)
+                if resp.status_code == 200:
+                    r = resp.json().get("remaining_weight")
+                    if isinstance(r, (int, float)):
+                        left = float(r)
+            except Exception as e:
+                logging.info(f"{LOG} Spoolman spool {sid}: {e}")
+        return afc_filament(lane, left)
+
+    def _spoolman_url(self) -> str:
+        """pushraker's Spoolman address, else Moonraker's [spoolman] one."""
+        url = str(getattr(self._push(), "spoolman_url", "") or "")
+        if not url:
+            try:
+                sm = self.server.lookup_component("spoolman", None)
+                url = str(getattr(sm, "spoolman_url", "") or "") if sm else ""
+            except Exception:
+                url = ""
+        return re.sub(r"/api(/v\d+)?/?$", "", url.rstrip("/"))
+
+    async def _afc_send(self, rid: str, title: str, lane: Dict[str, Any],
+                        body: Callable[[str], str]) -> bool:
+        """An AFC notice whose text names the lane's filament (body(fil))."""
+        return await self._row_notice(rid, title, body(await self._afc_fil(lane)))
+
     def _afc_lane(self, name: Optional[str]) -> Tuple[str, Dict[str, Any]]:
         """A lane by its short name (lane1) or object name."""
         for obj, lane in self._afc_lanes.items():
@@ -1331,9 +1372,9 @@ class PushrakerUpdates:
                 body = f"{afc_lane_name(eobj, empty) if eobj else 'A lane'}" \
                     f" ran out. Now printing from " \
                     f"{afc_lane_name(obj, lane)}"
-                fil = afc_filament(lane)
-                body += f": {fil}." if fil else "."
-                self._spawn(self._row_notice("afc_backup", title, body))
+                self._spawn(self._afc_send(
+                    "afc_backup", title, dict(lane),
+                    lambda fil, body=body: body + (f": {fil}." if fil else ".")))
         afc = data.get("AFC")
         if not isinstance(afc, dict):
             return
@@ -1347,12 +1388,13 @@ class PushrakerUpdates:
                     obj, lane = self._afc_lane(m.group(1))
                     title = f"🧵 {self._name()}: " \
                         f"{obj.split(' ', 1)[-1] or 'a lane'} ran out"
-                    fil = afc_filament(lane)
-                    body = (f"{afc_lane_name(obj, lane)}: {fil}\n"
-                            if fil else "") + \
-                        "No backup lane is set up, so the print is " \
+                    rest = "No backup lane is set up, so the print is " \
                         "paused. Load the next spool and resume."
-                    self._spawn(self._row_notice("afc_runout", title, body))
+                    name = afc_lane_name(obj, lane)
+                    self._spawn(self._afc_send(
+                        "afc_runout", title, dict(lane),
+                        lambda fil, name=name, rest=rest:
+                            (f"{name}: {fil}\n" if fil else "") + rest))
             self._afc_msg = text
         if "current_load" in afc:
             new = afc.get("current_load") or None
@@ -1367,9 +1409,10 @@ class PushrakerUpdates:
                 else:
                     obj, lane = self._afc_lane(old)
                     title = f"🧵 {self._name()} filament unloaded"
-                fil = afc_filament(lane)
-                body = afc_lane_name(obj, lane) + (f": {fil}" if fil else "")
-                self._spawn(self._row_notice("afc_filament", title, body))
+                name = afc_lane_name(obj, lane)
+                self._spawn(self._afc_send(
+                    "afc_filament", title, dict(lane),
+                    lambda fil, name=name: name + (f": {fil}" if fil else "")))
 
     async def _power_notice(self, rid: str) -> bool:
         title, body = power_text(rid, self._name(), uptime())
