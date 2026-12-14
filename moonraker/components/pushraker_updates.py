@@ -1314,7 +1314,12 @@ class PushrakerUpdates:
         except (TypeError, ValueError):
             sid = 0
         url = self._spoolman_url() if sid else ""
-        if url:
+        why = ""
+        if not sid:
+            why = "lane has no spool_id"
+        elif not url:
+            why = "no Spoolman address"
+        else:
             try:
                 http = self.server.lookup_component("http_client")
                 resp = await http.get(f"{url}/api/v1/spool/{sid}",
@@ -1323,8 +1328,19 @@ class PushrakerUpdates:
                     r = resp.json().get("remaining_weight")
                     if isinstance(r, (int, float)):
                         left = float(r)
+                    else:
+                        why = f"Spoolman spool {sid} has no remaining_weight"
+                else:
+                    why = f"Spoolman spool {sid}: HTTP {resp.status_code}"
             except Exception as e:
-                logging.info(f"{LOG} Spoolman spool {sid}: {e}")
+                why = f"Spoolman spool {sid}: {e}"
+        # Which weight the notice shows, so a wrong number can be traced
+        if left is not None:
+            logging.info(f"{LOG} AFC weight: Spoolman spool {sid}, "
+                         f"{left:.0f} g")
+        else:
+            logging.info(f"{LOG} AFC weight: AFC lane weight "
+                         f"{lane.get('weight')!r} ({why})")
         return afc_filament(lane, left)
 
     def _spoolman_url(self) -> str:
