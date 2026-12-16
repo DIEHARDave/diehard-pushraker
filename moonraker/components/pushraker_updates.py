@@ -1315,6 +1315,7 @@ class PushrakerUpdates:
             # pushraker sends Printer on, Klipper restarted, Print
             # interrupted and the AFC notices itself
             self._spawn(self._migrate_native())
+            self._hook_native_afc()
             return
         self._hook_console()
         first = not self._seen_ready
@@ -1519,6 +1520,38 @@ class PushrakerUpdates:
             return await orig(*args, **kwargs)
         kapis.start_print = start_print
         kapis._pushraker_start_watch = True
+
+    def _hook_native_afc(self) -> None:
+        """pushraker's own AFC loaded / unloaded notices count a load as
+        done by hand until its print job starts (job_state started), so a
+        Zmod start macro's tool loads were sent. Its _track_afc, wrapped
+        once (pushraker's files unchanged), runs as in a job while a print
+        Moonraker was asked to start hasn't begun."""
+        push = self._push()
+        track = getattr(push, "_track_afc", None) if push else None
+        if not callable(track) or getattr(push, "_diehard_afc_start", False):
+            return
+        try:
+            self._afc_watch_start(self.server.lookup_component("klippy_apis"))
+        except Exception as e:
+            logging.info(f"{LOG} start_print watch failed: {e}")
+            return
+
+        def track_afc() -> None:
+            status = getattr(push, "_status", None) or {}
+            state = (status.get("print_stats") or {}).get("state")
+            if state in ("printing", "paused"):
+                self._afc_starting = 0.
+            if time.monotonic() >= self._afc_starting or \
+                    getattr(push, "_job_active", False):
+                return track()
+            push._job_active = True
+            try:
+                return track()
+            finally:
+                push._job_active = False
+        push._track_afc = track_afc
+        push._diehard_afc_start = True
 
     def _afc_busy(self) -> bool:
         """A print runs, or one was asked for and hasn't begun yet."""

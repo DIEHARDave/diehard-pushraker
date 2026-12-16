@@ -1348,6 +1348,37 @@ if cfgmod is not None and "printer_on" in pu.native_rows():
           and rows2.get("slot_empty") == before.get("slot_empty")
           and rows2.get("spool_switch") == before.get("spool_switch"),
           f"native, no AFC: AFC rows left as they are ({sorted(rows2)})")
+    # pushraker's own AFC notices: a requested print's start macro loads
+    # count as the job's, not as by hand
+    class PushAfc(PushNative):
+        def __init__(self):
+            super().__init__()
+            self._job_active = False
+            self._status = {"print_stats": {"state": "complete"}}
+            self.seen = []
+
+        def _track_afc(self):
+            self.seen.append(self._job_active)
+    c3, sv3, _, _ = make({}, {}, data=tempfile.mkdtemp())
+    pa = PushAfc()
+    sv3.comps["pushraker"] = pa
+    kap3 = Kapis(["AFC", "AFC_lane lane1", "print_stats"], {})
+    sv3.comps["klippy_apis"] = kap3
+    run(sv3.events["server:klippy_ready"]())
+    run(settle())
+    pa._track_afc()
+    run(kap3.start_print("a.gcode.3mf"))
+    pa._track_afc()
+    after_start = pa._job_active
+    pa._status["print_stats"]["state"] = "printing"
+    pa._track_afc()
+    pa._status["print_stats"]["state"] = "complete"
+    pa._track_afc()
+    run(sv3.events["server:klippy_ready"]())
+    run(settle())
+    check(pa.seen == [False, True, False, False] and not after_start,
+          f"native AFC: busy while a requested print starts, by hand "
+          f"before and after it, wrapped once ({pa.seen})")
 
 for c in made:
     run(c.close())
