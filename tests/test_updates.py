@@ -946,6 +946,11 @@ class Kapis:
         self.subs.append((q, cb))
         return {k: self.status.get(k, {}) for k in q}
 
+    async def start_print(self, filename, wait_klippy_started=False,
+                          user=None):
+        self.started = filename
+        return "ok"
+
 
 for objs, st, want, src in (
         (["ad5x_resume"], {"ad5x_resume": {"available": True, "file": "a.gcode",
@@ -1051,6 +1056,26 @@ check(len(afc_sent) == 1 and afc_sent[0][0] == "afc_backup" and
       afc_sent[0][2] == "lane1 (T0) ran out. Now printing from lane3 (T2): "
       "PLA #FF0000.", f"backup spool, once: {afc_sent}")
 afc_sent.clear()
+# Zmod: the start macro loads lanes before print_stats says printing
+run(up({"print_stats": {"state": "complete"}}))
+run(kap.start_print("a.gcode.3mf"))
+run(up({"AFC": {"current_load": "lane1"}}))
+run(up({"AFC": {"current_load": None}}))
+run(up({"AFC": {"current_load": "lane3"}}))
+run(settle())
+check(kap.started == "a.gcode.3mf" and afc_sent == [],
+      f"loads while a requested print starts: nothing: {afc_sent}")
+run(up({"print_stats": {"state": "printing"}}))
+run(up({"print_stats": {"state": "complete"}}))
+run(up({"AFC": {"current_load": None}}))
+run(settle())
+check(len(afc_sent) == 1 and afc_sent[0][1] == "🧵 AD5X-2 filament unloaded",
+      f"after that print: by hand counts again: {afc_sent}")
+afc_sent.clear()
+run(up({"AFC": {"current_load": "lane1"}}))
+run(settle())
+afc_sent.clear()
+c._afc_starting = 0.
 msg = ("Runout triggered for lane lane1 and runout lane is not setup to "
        "switch to another lane.\nPlease manually load next spool into "
        "toolhead and then hit resume to continue.")

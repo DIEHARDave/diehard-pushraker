@@ -158,6 +158,9 @@ RE_AFC_RUNOUT = re.compile(
 BOOT_WINDOW = 600.
 # pushraker reads its settings at klippy_ready too: wait this long for it
 PUSH_READY_WAIT = 60.
+# How long after Moonraker asks for a print start AFC loads are taken as
+# part of it (Zmod's start macro can heat and level for minutes first)
+AFC_START_HOLD = 15 * 60.
 # The notice's name inside pushraker (a leading _: no template of its own)
 POWER_KEY = "_diehard_{}"
 APPRISE_CHANNELS = {"ntfys": "ntfy", "pover": "pushover", "gotifys": "gotify",
@@ -755,6 +758,8 @@ class PushrakerUpdates:
         self._afc_current: Optional[str] = None
         self._afc_msg = ""
         self._afc_printing = False
+        # monotonic() until which a requested print start counts as printing
+        self._afc_starting = 0.
         self.server.register_endpoint(
             "/server/pushraker_addons/power", ["GET", "POST"],
             self._ep_power)
@@ -1286,6 +1291,7 @@ class PushrakerUpdates:
         self._afc_on = "AFC" in objs and bool(lanes)
         if not self._afc_on:
             return
+        self._afc_watch_start(kapis)
         try:
             status = await kapis.subscribe_objects(
                 dict({"AFC": ["current_load", "message", "error_state"],
@@ -1366,6 +1372,28 @@ class PushrakerUpdates:
                 return obj, lane
         return str(name or ""), {}
 
+    def _afc_watch_start(self, kapis: Any) -> None:
+        """Note when Moonraker asks Klipper to start a print. On Zmod the
+        print start macro (3MF unpack, heating, AFC tool loads) runs before
+        print_stats says printing, and those loads aren't done by hand."""
+        if getattr(kapis, "_pushraker_start_watch", False):
+            return
+        orig = getattr(kapis, "start_print", None)
+        if orig is None:
+            return
+
+        async def start_print(*args: Any, **kwargs: Any) -> Any:
+            self._afc_starting = time.monotonic() + AFC_START_HOLD
+            return await orig(*args, **kwargs)
+        kapis.start_print = start_print
+        kapis._pushraker_start_watch = True
+
+    def _afc_busy(self) -> bool:
+        """A print runs, or one was asked for and hasn't begun yet."""
+        if self._afc_printing:
+            return True
+        return time.monotonic() < self._afc_starting
+
     async def _afc_update(self, data: Dict[str, Any],
                           _eventtime: float = 0.) -> None:
         if not self._afc_on:
@@ -1373,6 +1401,9 @@ class PushrakerUpdates:
         ps = data.get("print_stats") or {}
         if "state" in ps:
             self._afc_printing = ps["state"] in ("printing", "paused")
+            # The print began (or failed to): the start window is over
+            if ps["state"] in ("printing", "paused", "error", "cancelled"):
+                self._afc_starting = 0.
         # Infinite spool: the backup lane's status says it while AFC
         # changes over (AFC.current_load is still the lane that ran out)
         for obj, values in data.items():
@@ -1417,7 +1448,7 @@ class PushrakerUpdates:
             old, self._afc_current = self._afc_current, new
             # During a print every tool change loads and unloads: only
             # what is done by hand counts (like pushraker's own row)
-            if new != old and not self._afc_printing and \
+            if new != old and not self._afc_busy() and \
                     self._row_on("afc_filament"):
                 if new:
                     obj, lane = self._afc_lane(new)
