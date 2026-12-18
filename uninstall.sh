@@ -2,7 +2,7 @@
 # diehard-pushraker: uninstall on the printer this runs on.
 #   Zmod (AD5X, Creator 5): Zmod's DISABLE_PLUGIN name=diehard-pushraker runs this
 #                           -> platform/zmod/uninstall.sh
-#   FLSUN T1 Pro:           ~/diehard-pushraker/uninstall.sh as pi (FLSUN_Updater
+#   FLSUN T1 Pro:           ~/diehard-pushraker/uninstall.sh as pi (DeltaKit Updater
 #                           runs platform/flsun/uninstall.sh itself)
 #   Kiln OS:                not used: DISABLE_PLUGIN NAME=diehard-pushraker
 #                           (plugin.json, plugin.cfg, root/)

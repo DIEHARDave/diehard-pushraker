@@ -19,7 +19,7 @@ HOME_DIR="/home/${USER_NAME}"
 VENV="${HOME_DIR}/moonraker-env"
 PY="${VENV}/bin/python"
 PKG="${REPO_DIR}/python"
-# The name FLSUN_Updater's Fluidd site includes (flsun-pushraker*.conf)
+# The name DeltaKit Updater's Fluidd site includes (flsun-pushraker*.conf)
 SNIPPET="/etc/nginx/snippets/flsun-pushraker.conf"
 MOONRAKER_URL="http://127.0.0.1:7125"
 COMPONENTS_DIR="${HOME_DIR}/moonraker/moonraker/components"
@@ -33,7 +33,7 @@ as_user() { runuser -u "$USER_NAME" -- "$@"; }
 [ "$(id -u)" -eq 0 ] || die "run as root (install.sh does this for you)"
 [ -x "$PY" ] || die "Moonraker's Python not found at $PY"
 "$PY" -c 'import sys; sys.exit(sys.version_info < (3, 9))' \
-    || die "pushraker needs Python 3.9 or newer; FLSun's Moonraker has 3.7. Install FLSUN_moonraker first (https://github.com/DIEHARDave/deltakit-moonraker)."
+    || die "pushraker needs Python 3.9 or newer; FLSun's Moonraker has 3.7. Install DeltaKit Moonraker first (https://github.com/DIEHARDave/deltakit-moonraker)."
 
 # Moonraker's JSON API, read with the system Python.
 query() {
@@ -84,7 +84,7 @@ fi
 msg "Setting up pushraker"
 # pushraker's own installer, from the plugin's copy: the component shim
 # (which finds python/), [pushraker] in moonraker.conf, and the Klipper
-# macros (pushraker.cfg, included from printer.cfg; FLSUN_klipper copies the
+# macros (pushraker.cfg, included from printer.cfg; DeltaKit Klipper copies the
 # include for upstream Klipper). Only writes what differs.
 out=$(cd "$HOME_DIR" && as_user env PYTHONPATH="$PKG" "$PY" -m pushraker install \
     --name "$NAME" --site-packages "$PKG")
@@ -165,7 +165,7 @@ for link in /etc/nginx/sites-enabled/*; do
     site=$(readlink -f "$link")
     [ -f "$site" ] || continue
     grep -q 'server_name' "$site" || continue
-    # FLSUN_Updater's Fluidd site includes flsun-pushraker*.conf already.
+    # DeltaKit Updater's Fluidd site includes flsun-pushraker*.conf already.
     grep -qF 'flsun-pushraker' "$site" && continue
     cp "$site" "${site}.diehard_pushraker.bak"
     backups+=("$site")
@@ -207,7 +207,7 @@ if [ "$restart_klipper" = 1 ]; then
             warn "a print is ${state}; the pushraker macros load at Klipper's next restart" ;;
         *)
             msg "Restarting Klipper"
-            # A service restart, not RESTART: FLSUN_klipper copies printer.cfg's
+            # A service restart, not RESTART: DeltaKit Klipper copies printer.cfg's
             # includes for upstream Klipper when the service starts.
             systemctl restart klipper ;;
     esac

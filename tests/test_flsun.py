@@ -79,7 +79,7 @@ check('WEB="${PKG}/pushraker/web"' in sync and
       "location /pushraker-updates/" in sync and
       "alias ${REPO_DIR}/web/;" in sync, "serves the settings and confirm pages")
 check('SNIPPET="/etc/nginx/snippets/flsun-pushraker.conf"' in sync,
-      "snippet name matches FLSUN_Updater's Fluidd include (flsun-pushraker*.conf)")
+      "snippet name matches DeltaKit Updater's Fluidd include (flsun-pushraker*.conf)")
 un = read("platform", "flsun", "uninstall.sh")
 check('PYTHONPATH="${REPO_DIR}/python"' in un and "pushraker uninstall" in un,
       "uninstall.sh runs pushraker's uninstaller from python/")

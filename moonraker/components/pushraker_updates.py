@@ -402,7 +402,7 @@ def pages_port(port81: Any = PORT81) -> str:
 def sidebar_entry(config_dir: str, want: bool) -> str:
     """Adds (or, want False, removes) the "Push notifications" entry in
     Mainsail's config/.theme/navi.json, keeping the others. .theme may be a
-    theme plugin's folder (FF_Themes, FLSUN_theme link it into their repo):
+    theme plugin's folder (FF_Themes, DeltaKit Theme link it into their repo):
     navi.json is then kept out of that repo's git status
     (.git/info/exclude), unless the theme tracks a navi.json of its own,
     which is left alone. Returns what it did, "" if nothing."""

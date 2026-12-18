@@ -1,5 +1,5 @@
 #!/bin/bash
-# diehard-pushraker installer for the FLSun T1 Pro. FLSUN_Updater runs it
+# diehard-pushraker installer for the FLSun T1 Pro. DeltaKit Updater runs it
 # (flsun_install: platform/flsun/install.sh), or by hand as the pi user:
 #   ~/diehard-pushraker/install.sh
 # Safe to re-run, e.g. after a FLSun firmware update.
@@ -21,9 +21,9 @@ die() { printf '\033[1;31mERROR:\033[0m %s\n' "$*" >&2; exit 1; }
 [ -f "$MOONRAKER_CONF" ] || die "$MOONRAKER_CONF not found"
 [ -d /etc/nginx/sites-enabled ] || die "nginx not found"
 "${HOME}/moonraker-env/bin/python" -c 'import sys; sys.exit(sys.version_info < (3, 9))' 2> /dev/null \
-    || die "pushraker needs Python 3.9 or newer; FLSun's Moonraker has 3.7. Install FLSUN_moonraker first (https://github.com/DIEHARDave/deltakit-moonraker)."
+    || die "pushraker needs Python 3.9 or newer; FLSun's Moonraker has 3.7. Install DeltaKit Moonraker first (https://github.com/DIEHARDave/deltakit-moonraker)."
 [ ! -d "${HOME}/FLSUN_pushraker" ] || ! systemctl is-enabled --quiet flsun_pushraker 2> /dev/null \
-    || die "FLSUN_pushraker is still installed: turn it off first (flsun_pushraker: no in flsun_plugins.cfg, or ~/FLSUN_pushraker/uninstall.sh)"
+    || die "FLSUN_pushraker is still installed: turn it off first (flsun_pushraker: no in deltakit_plugins.cfg, or ~/FLSUN_pushraker/uninstall.sh)"
 
 chmod +x "${REPO_DIR}/platform/flsun/sync.sh"
 

@@ -5,7 +5,7 @@ DIEHARDave's add-ons, as one plugin for three printer systems:
 
 - **Kiln OS** (FlashForge AD5X), as a Kiln plugin
 - **Zmod** (FlashForge AD5X, Creator 5), as a Zmod plugin
-- **FLSUN T1 Pro** with [FLSUN_moonraker](https://github.com/DIEHARDave/deltakit-moonraker), through [FLSUN_Updater](https://github.com/DIEHARDave/deltakit-updater)
+- **FLSUN T1 Pro** with [DeltaKit Moonraker](https://github.com/DIEHARDave/deltakit-moonraker), through [DeltaKit Updater](https://github.com/DIEHARDave/deltakit-updater)
 
 pushraker sends a notification when a print starts, pauses, resumes,
 completes or is cancelled, at progress steps and the first layer, and on
@@ -210,11 +210,11 @@ server is in the read-only image).
 
 ### FLSUN T1 Pro
 
-Needs [FLSUN_moonraker](https://github.com/DIEHARDave/deltakit-moonraker):
+Needs [DeltaKit Moonraker](https://github.com/DIEHARDave/deltakit-moonraker):
 pushraker needs Python 3.9 or newer, and FLSun's own Moonraker runs on 3.7.
 
-Through [FLSUN_Updater](https://github.com/DIEHARDave/deltakit-updater): set
-`diehard-pushraker: yes` in `flsun_plugins.cfg`. By hand, as `pi` (the
+Through [DeltaKit Updater](https://github.com/DIEHARDave/deltakit-updater): set
+`diehard-pushraker: yes` in `deltakit_plugins.cfg`. By hand, as `pi` (the
 default password is `1`):
 
 ```sh
@@ -321,8 +321,8 @@ NAME=diehard-pushraker ROOT=1`).
   (included from `moonraker.conf`) holds `[pushraker_cards]`,
   `[pushraker_updates]` and the update entry.
 - **Klipper:** pushraker's macros in `pushraker.cfg`, included from
-  `printer.cfg`. `PRINT_END` in [FLSUN_Macros](https://github.com/DIEHARDave/deltakit-macros),
-  and `END_PRINT` and `CANCEL_PRINT` in [FLSUN_klipper](https://github.com/DIEHARDave/deltakit-klipper),
+  `printer.cfg`. `PRINT_END` in [DeltaKit Macros](https://github.com/DIEHARDave/deltakit-macros),
+  and `END_PRINT` and `CANCEL_PRINT` in [DeltaKit Klipper](https://github.com/DIEHARDave/deltakit-klipper),
   call pushraker's hooks before the nozzle parks.
 - **nginx:** `/notifications/` and `/pushraker-updates/` in Mainsail's
   (port 80) and Fluidd's (port 81) sites.
@@ -334,7 +334,7 @@ NAME=diehard-pushraker ROOT=1`).
 On every printer, Moonraker adds the **Push notifications** link to
 Mainsail's `config/.theme/navi.json` at each start, keeping any other
 entries. When `.theme` is a theme plugin's folder (FF_Themes,
-FLSUN_theme), the file is kept out of that repo's git status, so the theme
+DeltaKit Theme), the file is kept out of that repo's git status, so the theme
 doesn't show up as changed in the update manager. `sidebar_link: False`
 under `[pushraker_updates]` takes it out, and so does uninstalling.
 
@@ -364,7 +364,7 @@ where they are, so the new plugin picks them up:
 - Kiln OS: `DISABLE_PLUGIN NAME=pushraker`
 - Zmod: `DISABLE_PLUGIN name=zmod_pushraker`, then remove its
   `[update_manager zmod_pushraker]` from `user.moonraker.conf`
-- FLSUN T1: `flsun_pushraker: no` in `flsun_plugins.cfg` (or
+- FLSUN T1: `flsun_pushraker: no` in `deltakit_plugins.cfg` (or
   `~/FLSUN_pushraker/uninstall.sh`)
 
 ## For maintainers

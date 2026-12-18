@@ -2,7 +2,7 @@
 # diehard-pushraker: install on the printer this runs on.
 #   Zmod (AD5X, Creator 5): Zmod's ENABLE_PLUGIN name=diehard-pushraker runs this
 #                           -> platform/zmod/install.sh
-#   FLSUN T1 Pro:           ~/diehard-pushraker/install.sh as pi (FLSUN_Updater
+#   FLSUN T1 Pro:           ~/diehard-pushraker/install.sh as pi (DeltaKit Updater
 #                           runs platform/flsun/install.sh itself)
 #   Kiln OS:                not used: ENABLE_PLUGIN NAME=diehard-pushraker ROOT=1
 #                           (plugin.json, plugin.cfg, root/)
