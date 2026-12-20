@@ -1,5 +1,7 @@
 # diehard-pushraker
 
+> **Parts:** the printers, boards, readers and other gear that go with this project are listed at [projects.die-hard.net/gear](https://projects.die-hard.net/gear) (Amazon affiliate links).
+
 [pushraker](https://github.com/noon92/pushraker) push notifications, with
 DIEHARDave's add-ons, as one plugin for three printer systems:
 
