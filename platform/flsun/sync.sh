@@ -84,10 +84,13 @@ fi
 msg "Setting up pushraker"
 # pushraker's own installer, from the plugin's copy: the component shim
 # (which finds python/), [pushraker] in moonraker.conf, and the Klipper
-# macros (pushraker.cfg, included from printer.cfg; DeltaKit Klipper copies the
-# include for upstream Klipper). Only writes what differs.
+# macros (pushraker.cfg, included from deltakit_plugin_includes.cfg where the
+# DeltaKit Updater made that file, else from printer.cfg; DeltaKit Klipper
+# copies the include for upstream Klipper). Only writes what differs.
+INCLUDE_CFG="${HOME_DIR}/printer_data/config/deltakit_plugin_includes.cfg"
+[ -f "$INCLUDE_CFG" ] || INCLUDE_CFG="${HOME_DIR}/printer_data/config/printer.cfg"
 out=$(cd "$HOME_DIR" && as_user env PYTHONPATH="$PKG" "$PY" -m pushraker install \
-    --name "$NAME" --site-packages "$PKG")
+    --name "$NAME" --site-packages "$PKG" --printer-cfg "$INCLUDE_CFG")
 echo "$out"
 if echo "$out" | grep -q '^Updated: .*\(components/\|moonraker\.conf\|\[pushraker\]\|push_notifications\)'; then
     restart_moonraker=1
@@ -207,7 +210,7 @@ if [ "$restart_klipper" = 1 ]; then
             warn "a print is ${state}; the pushraker macros load at Klipper's next restart" ;;
         *)
             msg "Restarting Klipper"
-            # A service restart, not RESTART: DeltaKit Klipper copies printer.cfg's
+            # A service restart, not RESTART: DeltaKit Klipper copies the plugins'
             # includes for upstream Klipper when the service starts.
             systemctl restart klipper ;;
     esac

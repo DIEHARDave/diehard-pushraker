@@ -40,6 +40,12 @@ msg "Removing pushraker (component shim, [pushraker], Klipper macros)"
 if [ -x "${VENV}/bin/python" ]; then
     (cd "$HOME" && PYTHONPATH="${REPO_DIR}/python" "${VENV}/bin/python" -m pushraker uninstall) || true
 fi
+# The include, where it isn't in printer.cfg (DeltaKit Klipper), and its
+# hand-written form pushraker.cf[g]
+for cfg in deltakit_plugin_includes.cfg printer.cfg; do
+    [ ! -f "${CONFIG_DIR}/${cfg}" ] \
+        || sed -i '/^\[include pushraker\.cf\(g\|\[g\]\)\]/d' "${CONFIG_DIR}/${cfg}"
+done
 
 msg "Removing the Mainsail sidebar link"
 "${VENV}/bin/python" -I -c 'import importlib.util as u, sys; s = u.spec_from_file_location("p", sys.argv[1]); m = u.module_from_spec(s); s.loader.exec_module(m); print(m.sidebar_entry(sys.argv[2], False))' "${REPO_DIR}/moonraker/components/pushraker_updates.py" "${CONFIG_DIR}" 2>/dev/null || true
