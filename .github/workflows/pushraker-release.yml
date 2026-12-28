@@ -63,9 +63,9 @@ jobs:
           rc=${PIPESTATUS[0]}
           set -e
           if [ "$rc" = 0 ]; then
-              fix="**Still needed**: ${LATEST} still has the settings page bug, and \`tools/vendor.py\` patched it."
+              fix="**Applied**: every fix in \`tools/vendor.py\` (PATCHES) still matches ${LATEST}."
           elif grep -q "no longer apply" /tmp/vendor.log; then
-              fix="**Check**: the page fix in \`tools/vendor.py\` (PATCHES) no longer matches ${LATEST}. If upstream fixed the bug, drop it from PATCHES. Otherwise update it."
+              fix="**Check**: a fix in \`tools/vendor.py\` (PATCHES) no longer matches ${LATEST}. If upstream has it now, drop it from PATCHES. Otherwise update it."
           else
               echo "tools/vendor.py failed"; exit 1
           fi
@@ -101,7 +101,7 @@ jobs:
 
           - Release notes: https://github.com/noon92/pushraker/releases/tag/v${LATEST}
           - Changes: https://github.com/noon92/pushraker/compare/v${VENDORED}...v${LATEST}
-          - Page fix: ${fix}
+          - Patches: ${fix}
           - Offline tests (\`tests/\`): ${tests}
 
           Packages now in \`python/\`:

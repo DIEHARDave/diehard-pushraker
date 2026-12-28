@@ -26,6 +26,7 @@
 # POSSIBILITY OF SUCH DAMAGE.
 from bisect import bisect_left, bisect_right
 import contextlib
+from email.utils import formataddr as _formataddr
 from functools import reduce
 import re
 from typing import Any, Optional
@@ -99,9 +100,15 @@ URL_DETAILS_RE = re.compile(
 # The expression also parses the general email as well such as:
 #   - user@example.com
 #   - label+user@example.com
+#
+# re.ASCII keeps the address to plain a-z letters.  Without it, ignoring
+# case also lets look-alike letters through (such as the Kelvin sign for K).
+# The label is kept to printable ASCII too ([!-*,-~] is ! to ~ without +),
+# since mail servers can't take any other character in an address.  A
+# display name may still hold any character
 GET_EMAIL_RE = re.compile(
     r'(([\s"\']{0,32})?(?P<name>[^:<\'"]{0,128})?[:<\s\'"]{1,32})?'
-    r"(?P<full_email>((?P<label>[^+\s]{1,128})\+)?"
+    r"(?P<full_email>((?P<label>[!-*,-~]{1,128})\+)?"
     r"(?P<email>(?P<userid>[a-z0-9_!#$%&*/=?%`{|}~^-]+"
     r"(?:\.[a-z0-9_!#$%&\'*/=?%`{|}~^-]+)"
     r"*)@(?P<domain>("
@@ -109,7 +116,7 @@ GET_EMAIL_RE = re.compile(
     r"[a-z0-9](?:[a-z0-9_-]*[a-z0-9]))|"
     r"[a-z0-9][a-z0-9_-]{5,})))"
     r"\s*>?",
-    re.IGNORECASE,
+    re.IGNORECASE | re.ASCII,
 )
 
 # A simple verification check to make sure the content specified
@@ -219,7 +226,7 @@ def is_ipaddr(addr, ipv4=True, ipv6=True):
         #       validating-ipv4-addresses-with-regexp
         re_ipv4 = re.compile(
             r"^(?P<ip>((25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.){3}"
-            r"(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?))$"
+            r"(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?))\Z"
         )
         match = re_ipv4.match(addr)
         if match is not None:
@@ -266,7 +273,7 @@ def is_ipaddr(addr, ipv4=True, ipv6=True):
             r"|(2[0-4]|1{0,1}[0-9]){0,1}[0-9])\.){3,3}(25[0-5]|(2[0-4]|"
             r"1{0,1}[0-9]){0,1}[0-9])|([0-9a-f]{1,4}:){1,4}:((25[0-5]|"
             r"(2[0-4]|1{0,1}[0-9]){0,1}[0-9])\.){3,3}(25[0-5]|(2[0-4]|"
-            r"1{0,1}[0-9]){0,1}[0-9])))$",
+            r"1{0,1}[0-9]){0,1}[0-9])))\Z",
             re.I,
         )
 
@@ -295,7 +302,7 @@ def is_hostname(hostname, ipv4=True, ipv6=True, underscore=True):
     labels = hostname.split(".")
 
     # ipv4 check
-    if len(labels) == 4 and re.match(r"^[0-9.]+$", hostname):
+    if len(labels) == 4 and re.match(r"^[0-9.]+\Z", hostname):
         return is_ipaddr(hostname, ipv4=ipv4, ipv6=False)
 
     # - RFC 1123 permits hostname labels to start with digits
@@ -308,17 +315,21 @@ def is_hostname(hostname, ipv4=True, ipv6=True, underscore=True):
     #   being able to address services in other stacks, we also allow
     #   underscores in hostnames (if flag is set accordingly)
     # - labels can not exceed 63 characters
-    # - allow single character alpha characters
+    # - allow single character alpha and numeric labels (0.pool.ntp.org)
     allowed = re.compile(
         (
-            r"^([a-z0-9][a-z0-9_-]{1,62}|[a-z_-])(?<![_-])$"
+            r"^([a-z0-9][a-z0-9_-]{1,62}|[a-z0-9_-])(?<![_-])\Z"
             if underscore
-            else r"^([a-z0-9][a-z0-9-]{1,62}|[a-z-])(?<!-)$"
+            else r"^([a-z0-9][a-z0-9-]{1,62}|[a-z0-9-])(?<!-)\Z"
         ),
         re.IGNORECASE,
     )
 
-    if not all(allowed.match(x) for x in labels):
+    if not all(allowed.match(x) for x in labels) or (
+        # A single digit label is only accepted inside a named host
+        # (0.pool.ntp.org), never in plain numbers such as 1.2.3
+        re.match(r"^[0-9.]+\Z", hostname) and any(len(x) == 1 for x in labels)
+    ):
         return is_ipaddr(hostname, ipv4=ipv4, ipv6=ipv6)
 
     return hostname
@@ -503,6 +514,35 @@ def is_call_sign(callsign):
     }
 
 
+def formataddr(pair: tuple[Any, str], charset: str = "utf-8") -> str:
+    """Return a display name and email address written as one sender.
+
+    - Works like email.utils.formataddr(): ``(name, address)`` gives
+      ``Name <address>``, with the name quoted or encoded where email needs
+      it, and a missing name gives the address alone.
+    - An address with non-ASCII characters makes the standard version
+      raise.  It is written as given instead, so the caller can refuse it
+      the usual way (``is_email()`` never accepts it).
+    """
+    try:
+        return _formataddr(pair, charset=charset)
+
+    except UnicodeEncodeError:
+        # The standard version only takes an address made of ASCII
+        # characters, so the address is written as it was given
+        name, address = pair
+        if not name:
+            # No name, so the address is the whole sender
+            return address
+
+        # The name is still quoted or encoded the standard way.  Given an
+        # empty address, the standard version ends with "<>", which the
+        # real address then fills in
+        return "{}<{}>".format(
+            _formataddr((name, ""), charset=charset)[:-2], address
+        )
+
+
 def is_email(address):
     """Determine if the specified entry is an email address.
 
@@ -527,6 +567,12 @@ def is_email(address):
 
     except TypeError:
         # not parseable content
+        return False
+
+    if match and match.end() < len(address.rstrip()):
+        # Only the start of the text reads as an address; a character the
+        # address can't hold follows it (me@test.exämple would otherwise
+        # be read as me@test.ex, a different domain)
         return False
 
     if match:
@@ -642,6 +688,20 @@ def parse_qsd(qs, simple=False, plus_to_space=False, sanitize=True):
             result["qsd:"][k.group("key")] = val
 
     return result
+
+
+def quote_path(path: str) -> str:
+    """Return a URL path in the form parse_url() gives it.
+
+    - Each segment is decoded and re-encoded on its own, so an encoded
+      slash (%2F) stays part of its segment instead of splitting it.
+    - RFC 3986 path characters some services use literally are kept.
+    - Commas and semicolons stay encoded, since Apprise splits on them.
+    """
+    return "/".join(
+        quote(unquote(segment), safe=URL_SEGMENT_SAFE_CHARS)
+        for segment in path.split("/")
+    )
 
 
 def parse_url(
@@ -796,15 +856,7 @@ def parse_url(
 
     # Parse results
     result["host"] = parsed[1].strip()
-    # Preserve RFC 3986 path characters used literally by some services.
-    # Keep commas and semicolons encoded because Apprise uses them as
-    # delimiters.  Each segment is decoded and re-encoded on its own so
-    # an encoded slash (%2F) stays part of its segment instead of
-    # becoming a separator.
-    result["fullpath"] = "/".join(
-        quote(unquote(segment), safe=URL_SEGMENT_SAFE_CHARS)
-        for segment in tidy_path(parsed[2].strip()).split("/")
-    )
+    result["fullpath"] = quote_path(tidy_path(parsed[2].strip()))
 
     try:
         # Handle trailing slashes removed by tidy_path
@@ -849,9 +901,11 @@ def parse_url(
                 r"[:]+", result["user"]
             )[:2]
 
-    # Port Parsing
+    # Port Parsing. An IPv6 address keeps its square brackets; whatever is
+    # inside them (any case, an embedded IPv4 address) is checked by
+    # is_hostname() below
     pmatch = re.search(
-        r"^(?P<host>(\[[0-9a-f:]+\]|[^:]+)):(?P<port>[^:]*)$", result["host"]
+        r"^(?P<host>(\[[^\]]+\]|[^:]+)):(?P<port>[^:]*)$", result["host"]
     )
 
     if pmatch:
@@ -1090,24 +1144,41 @@ def parse_domain_service_targets(
     return result
 
 
-def parse_phone_no(*args, store_unparseable=True, prefix=False, **kwargs):
+def parse_phone_no(
+    *args: Any,
+    store_unparseable: bool = True,
+    prefix: bool = False,
+    **kwargs: Any,
+) -> list[str]:
     """Takes a string containing phone numbers separated by comma's and/or
     spaces and returns a list."""
+
+    # Pick the pattern that finds our phone numbers
+    detect = (
+        PHONE_NO_DETECTION_RE if not prefix else PHONE_NO_WPREFIX_DETECTION_RE
+    )
 
     result = []
     for arg in _flatten_values(*args):
         if isinstance(arg, str) and arg:
-            result_ = (
-                PHONE_NO_DETECTION_RE
-                if not prefix
-                else PHONE_NO_WPREFIX_DETECTION_RE
-            ).findall(arg)
-            if result_:
-                result += result_
+            # A phone number never holds a comma, a semicolon or a bracket,
+            # so each entry between them is read on its own.  A bad entry
+            # then can not hide the phone number written next to it.
+            for entry in re.split(STRING_DELIMITERS_NO_WS, arg):
+                # Trim the spaces around the entry, so a number can end
+                # where the entry does
+                entry = entry.strip()
 
-            elif not result_ and store_unparseable:
-                # Keep invalid values so callers can report them to the user.
-                result += list(filter(bool, re.split(STRING_DELIMITERS, arg)))
+                result_ = detect.findall(entry)
+                if result_:
+                    result += result_
+
+                elif store_unparseable:
+                    # Keep invalid values so callers can report them to the
+                    # user.
+                    result += list(
+                        filter(bool, re.split(STRING_DELIMITERS, entry))
+                    )
 
     return result
 
@@ -1176,10 +1247,16 @@ def url_assembly(encode=False, **kwargs):
         auth=auth,
         # never encode hostname since we're expecting it to be a valid one
         hostname="" if not kwargs.get("host") else kwargs.get("host", ""),
+        # A port of 0 is a real value, so only a None or empty port is
+        # left out.
         port=(
-            "" if not kwargs.get("port") else ":{}".format(kwargs.get("port"))
+            ""
+            if kwargs.get("port") in (None, "")
+            else ":{}".format(kwargs.get("port"))
         ),
-        fullpath=quote_(kwargs.get("fullpath", ""), safe="/"),
+        # parse_url() sets fullpath to None for a URL without a path, so
+        # treat it the same as a missing one.
+        fullpath=quote_(kwargs.get("fullpath") or "", safe="/"),
         params=(
             ""
             if not kwargs.get("qsd")

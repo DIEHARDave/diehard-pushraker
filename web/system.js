@@ -42,13 +42,25 @@
     const CONSOLE = [["all", "Sent and failed"], ["failures", "Only failures"], ["none", "Nothing"]];
     const currentConsole = () => { const c = $("dp-console"); return c ? c.value : power && power.console; };
 
-    async function api(path, method, body) {
+    // pushraker's page key (its door.py): shows that a change comes from this
+    // page, not from another website. New at each Moonraker start
+    let pageKey = null;
+    async function readKey() {
+        pageKey = "";
+        try { pageKey = (await api("/server/pushraker/status")).page_key || ""; } catch (e) { /* sent without */ }
+    }
+
+    async function api(path, method, body, again) {
+        const keyed = method && method !== "GET";
+        if (keyed && pageKey === null) await readKey();
+        if (keyed) body = Object.assign({}, body, { pk: pageKey });
         const headers = body ? { "Content-Type": "application/json" } : {};
         if (apiKey()) headers["X-Api-Key"] = apiKey();
         const r = await fetch(path, { method: method || "GET", headers, credentials: "same-origin",
                                       body: body ? JSON.stringify(body) : undefined });
         let j = null;
         try { j = await r.json(); } catch (e) { /* not JSON */ }
+        if (r.status === 428 && keyed && !again) { await readKey(); return api(path, method, body, true); }
         if (!r.ok) throw new Error((j && j.error && j.error.message) || `HTTP ${r.status}`);
         return j ? j.result : null;
     }
@@ -296,8 +308,10 @@
             // an older component: no Power rows
             api("/server/pushraker_addons/power").catch(() => null),
         ]);
-        data = d;
-        power = p;
+        // pushraker has these itself now (its own rows, Klipper console
+        // and Software updates): nothing to add to its page
+        data = d && d.native ? null : d;
+        power = p && p.native ? null : p;
         render();
     }
 

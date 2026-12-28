@@ -596,6 +596,12 @@ class Req:
     def get_request_type(self):
         return types.SimpleNamespace(name=self.method)
 
+    def get_action(self):
+        return self.method
+
+    def get_client_connection(self):     # over Moonraker's websocket
+        return self
+
     def get_args(self):
         return self.args
 
@@ -1257,6 +1263,172 @@ if cfgmod is not None:
     check(c._power_dests(ps, "printer_on") == [],
           "pushraker turned off: nothing")
     run(c.close())
+
+# A pushraker with the add-ons itself (the vendored test build): this
+# plugin sends nothing of its own, and copies its saved choices once into
+# pushraker.conf
+if cfgmod is not None and "printer_on" in pu.native_rows():
+    class PushNative:
+        name = "AD5X-2"
+        tz = utc
+        web_ui_url = ""
+        rows = {}
+        store = object()
+
+        def __init__(self):
+            # pushraker's real defaults, checked with its real validate()
+            # on save, as on a printer (it wants a whole settings set)
+            self.settings = cfgmod.defaults("AD5X-2")
+            self.saved = []
+            self.console_lines = []
+
+        def _console(self, line):
+            self.console_lines.append(line)
+
+        async def _save(self, data):
+            self.settings = cfgmod.validate(data, self.settings)
+            self.saved.append(data)
+            return []
+
+    c, sv, _, data = make({}, {}, data=tempfile.mkdtemp())
+    pn = PushNative()
+    sv.comps["pushraker"] = pn
+    sv.comps["klippy_apis"] = Kapis(
+        ["AFC", "AFC_lane lane1", "print_stats"], {})
+    sv.comps["pushraker_cards"] = types.SimpleNamespace(configured=True)
+    c.power["klipper_restart"] = {"push": True, "email": False}
+    c.power["afc_backup"] = {"push": False, "email": True}
+    c.console = "failures"
+    c._hook_console()
+    check(pn._console.__func__ is PushNative._console,
+          "native: pushraker's own console setting, no wrapper")
+    res = run(sv.endpoints["/server/pushraker_addons/power"](Req("GET")))
+    check(res.get("native") and res["available"] == [],
+          "native: the page's add-on rows are pushraker's own")
+    run(sv.events["server:klippy_ready"]())
+    run(settle())
+    got = pn.saved[0] if pn.saved else {}
+    rows = got.get("rows") or {}
+    def has(rid, **want):
+        row = rows.get(rid) or {}
+        return all(row.get(k) == v for k, v in want.items())
+    check(has("printer_on", enabled=True, email=False, priority="high")
+          and has("klipper_restart", enabled=True, email=False)
+          and has("spool_switch", enabled=False, email=True)
+          and has("power_loss", priority="max")
+          and rows.get("filament_change", {}).get("enabled")
+          and rows.get("slot_empty", {}).get("enabled"),
+          f"native: power and AFC choices copied into pushraker's rows "
+          f"({rows})")
+    check(got.get("console") == "failures" and "discord_card" not in got,
+          f"native: console copied; pushraker 0.4.5 sets the Discord card "
+          f"per notification, so none is copied ({got})")
+    check("updates" not in rows and "update_times" not in got,
+          f"native: pushraker 0.4.5 has no Software updates row, so this "
+          f"plugin keeps its own update checks ({got})")
+    check(c.state.get("native_migrated") == pu.NATIVE_MIGRATION,
+          "native: copied once (remembered)")
+    run(sv.events["server:klippy_ready"]())
+    run(settle())
+    check(len(pn.saved) == 1, "native: not copied again")
+    try:
+        run(sv.endpoints["/server/pushraker_updates/settings"](
+            Req("POST", {"notify": "always"})))
+        refused = False
+    except ServerError:
+        refused = True
+    view = run(sv.endpoints["/server/pushraker_updates/settings"](Req("GET")))
+    check(not refused and not view.get("native")
+          and view["settings"]["notify"] == "always",
+          "native: this plugin's update checks still work (not in pushraker)")
+    # Another website's page can't change anything (pushraker's door.py)
+    from pushraker import door
+
+    class Http(Req):
+        def get_client_connection(self):
+            return None
+
+    class Handler:
+        """Tornado's request handler, which door.py finds up the calls."""
+        def __init__(self, method, headers):
+            self.request = types.SimpleNamespace(
+                method=method, headers=dict(Host="10.0.1.5:81", **headers))
+
+        async def go(self, endpoint, args):
+            return await endpoint(Http(self.request.method, args))
+
+    evil = {"Origin": "https://evil.example", "Sec-Fetch-Site": "cross-site",
+            "User-Agent": "Mozilla/5.0"}
+    own = {"Origin": "http://10.0.1.5:81", "Sec-Fetch-Site": "same-origin",
+           "User-Agent": "Mozilla/5.0"}
+    sent = []
+
+    async def checked(force=False):
+        sent.append(force)
+        return {}
+    real_check, c.check = c.check, checked
+    for path, args in (("/server/pushraker_updates/settings", {"notify": "changes"}),
+                       ("/server/pushraker_addons/power", {"console": "none"}),
+                       ("/server/pushraker_updates/check", {})):
+        def went(headers, extra=None):
+            try:
+                run(Handler("POST", headers).go(sv.endpoints[path],
+                                                dict(args, **(extra or {}))))
+                return True
+            except Exception as e:
+                return e
+        check("another website" in str(went(evil)),
+              f"{path}: refused from another website")
+        check(went(own) is True, f"{path}: taken from the printer's page")
+        check(went(evil, {door.ARG: door.KEY}) is True
+              and went({"User-Agent": "curl/8"}) is True,
+              f"{path}: taken with the page's key, and from curl")
+    c.check = real_check
+    check(len(sent) == 3, f"the refused update check didn't run ({sent})")
+    # No AFC on the printer: the AFC rows aren't touched
+    c2, sv2, _, _ = make({}, {}, data=tempfile.mkdtemp())
+    pn2 = PushNative()
+    sv2.comps["pushraker"] = pn2
+    sv2.comps["klippy_apis"] = Kapis(["print_stats"], {})
+    before = json.loads(json.dumps(pn2.settings["rows"]))
+    run(c2._migrate_native())
+    rows2 = (pn2.saved[0] if pn2.saved else {}).get("rows") or {}
+    check("printer_on" in rows2
+          and rows2.get("filament_change") == before.get("filament_change")
+          and rows2.get("slot_empty") == before.get("slot_empty")
+          and rows2.get("spool_switch") == before.get("spool_switch"),
+          f"native, no AFC: AFC rows left as they are ({sorted(rows2)})")
+    # pushraker's own AFC notices: a requested print's start macro loads
+    # count as the job's, not as by hand
+    class PushAfc(PushNative):
+        def __init__(self):
+            super().__init__()
+            self._job_active = False
+            self._status = {"print_stats": {"state": "complete"}}
+            self.seen = []
+
+        def _track_afc(self):
+            self.seen.append(self._job_active)
+    c3, sv3, _, _ = make({}, {}, data=tempfile.mkdtemp())
+    pa = PushAfc()
+    sv3.comps["pushraker"] = pa
+    kap3 = Kapis(["AFC", "AFC_lane lane1", "print_stats"], {})
+    sv3.comps["klippy_apis"] = kap3
+    run(sv3.events["server:klippy_ready"]())
+    run(settle())
+    pa._track_afc()
+    run(kap3.start_print("a.gcode.3mf"))
+    pa._track_afc()
+    after_start = pa._job_active
+    pa._status["print_stats"]["state"] = "printing"
+    pa._track_afc()
+    pa._status["print_stats"]["state"] = "complete"
+    pa._track_afc()
+    run(sv3.events["server:klippy_ready"]())
+    run(settle())
+    check(pa.seen == [False, True, False, False] and not after_start,
+          f"native AFC: busy while a requested print starts, by hand "
+          f"before and after it, wrapped once ({pa.seen})")
 
 for c in made:
     run(c.close())

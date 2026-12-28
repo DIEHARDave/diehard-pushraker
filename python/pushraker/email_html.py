@@ -13,7 +13,7 @@
 from __future__ import annotations
 import datetime
 import html
-from typing import List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 # Bar colour per Apprise notification type (as in the Discord embeds)
 COLOURS = {"info": "#3D7BD9", "success": "#24743A", "warning": "#C46800",
@@ -42,6 +42,90 @@ def _paragraphs(body: str) -> str:
     return "".join(out)
 
 
+# The status card: the printer's state, by print_stats state (as on Discord)
+CARD_STATES = {"printing": ("🖨️ Printing", "#24743A"),
+               "paused": ("⏸️ Paused", "#C46800"),
+               "complete": ("✅ Complete", "#24743A"),
+               "cancelled": ("🚫 Cancelled", "#8a8f98"),
+               "error": ("❌ Error", "#B02626"),
+               "standby": ("✅ Ready", "#3D7BD9")}
+_LABEL = ('font-size:11px;color:#8a8f98;text-transform:uppercase;'
+          'letter-spacing:.04em')
+
+
+def _heater(value: Any) -> str:
+    """(temperature, target) as 205°C / 210°C; the target left out when
+    the heater is off."""
+    temp, target = value
+    if not target:
+        return "%d°C" % round(float(temp))
+    return "%d°C / %d°C" % (round(float(temp)), round(float(target)))
+
+
+def _cell(label: str, value: str) -> str:
+    return (f'<td style="padding:6px 8px;vertical-align:top;width:33%">'
+            f'<div style="{_LABEL}">{_esc(label)}</div>'
+            f'<div style="font-size:14px;color:#202226;margin-top:2px;'
+            f'white-space:nowrap">{_esc(value)}</div></td>')
+
+
+def _row(cells: List[Tuple[str, str]]) -> str:
+    out = "".join(_cell(k, v) for k, v in cells)
+    return "<tr>" + out + "<td></td>" * (3 - len(cells)) + "</tr>"
+
+
+def card_html(card: Dict[str, Any]) -> str:
+    """The status card's rows: status and temperatures; while printing,
+    progress, print time, ETA and layer; after, the total time; the
+    file. Empty when there's nothing to show."""
+    state = str(card.get("state") or "")
+    label, colour = CARD_STATES.get(state, ("", "#3D7BD9"))
+    first = [(k, v) for k, v in (
+        ("Status", label),
+        (card.get("extruder_label") or "Extruder",
+         _heater(card["extruder"]) if card.get("extruder")
+         else ""),
+        ("Bed", _heater(card["bed"]) if card.get("bed") else "")) if v]
+    rows = [_row(first)] if first else []
+    file = str(card.get("file") or "")
+    if file and state in ("printing", "paused"):
+        if card.get("progress") is not None:
+            p = int(min(max(float(card["progress"]), 0.), 1.) * 100)
+            rows.append(
+                f'<tr><td colspan="3" style="padding:8px 8px 4px 8px">'
+                f'<div style="{_LABEL}">Progress · {p}%</div>'
+                f'<table role="presentation" width="100%" cellpadding="0" '
+                f'cellspacing="0" style="margin-top:5px;border-radius:4px;'
+                f'background:#e6e8eb"><tr><td style="width:{max(p, 1)}%;'
+                f'height:8px;background:{colour};border-radius:4px;'
+                f'font-size:0;line-height:8px">&nbsp;</td>'
+                f'<td style="font-size:0">&nbsp;</td></tr></table>'
+                f'</td></tr>')
+        timing = [(k, v) for k, v in (
+            ("Print time", str(card.get("print_time") or "")),
+            ("ETA", str(card.get("eta_text") or "")),
+            ("Layer", "%d / %d" % (int(card["layer"]), int(card["layers"]))
+             if card.get("layer") and card.get("layers") else "")) if v]
+        if timing:
+            rows.append(_row(timing))
+    elif file and state in ("complete", "cancelled", "error") and \
+            card.get("total_time"):
+        rows.append(_row([("Total time", str(card["total_time"]))]))
+    if file and state in CARD_STATES and state != "standby":
+        rows.append(f'<tr><td colspan="3" style="padding:6px 8px 8px 8px">'
+                    f'<div style="{_LABEL}">File</div>'
+                    f'<div style="font-size:14px;color:#202226;'
+                    f'margin-top:2px;word-break:break-all">{_esc(file)}'
+                    f'</div></td></tr>')
+    if not rows:
+        return ""
+    return ('<tr><td style="padding:8px 24px 8px 24px"><table '
+            'role="presentation" width="100%" cellpadding="0" '
+            'cellspacing="0" style="background:#f6f7f9;border:1px solid '
+            '#e3e5e8;border-radius:8px;border-collapse:separate;'
+            'padding:6px">' + "".join(rows) + '</table></td></tr>')
+
+
 def _button(title: str, url: str, primary: bool) -> str:
     bg, fg = ("#202226", "#ffffff") if primary else ("#eceef1", "#202226")
     return (f'<a href="{_esc(url)}" style="display:inline-block;'
@@ -53,11 +137,12 @@ def _button(title: str, url: str, primary: bool) -> str:
 def render(title: str, body: str, links: Sequence[Tuple[str, str]],
            kind: str = "info", image: Optional[str] = None,
            when: Optional[datetime.datetime] = None,
-           sender: str = "") -> str:
+           sender: str = "",
+           card: Optional[Dict[str, Any]] = None) -> str:
     """The email's HTML. `image` is the attachment's file name (shown
     inline through Apprise's cid: support), `when` the time shown at the
     top and bottom (it also keeps Gmail from hiding repeated emails in a
-    thread)."""
+    thread), `card` the status card (see card_html), under the text."""
     when = when or datetime.datetime.now()
     colour = COLOURS.get(str(kind), COLOURS["info"])
     img = ""
@@ -97,7 +182,7 @@ def render(title: str, body: str, links: Sequence[Tuple[str, str]],
         f'</td></tr>'
         f'<tr><td style="padding:0 24px 4px 24px;font-size:15px;'
         f'line-height:1.5;color:#3a3d42">{_paragraphs(body)}</td></tr>'
-        f'{img}{buttons}'
+        f'{card_html(card) if card else ""}{img}{buttons}'
         f'<tr><td style="padding:14px 24px 18px 24px;font-size:12px;'
         f'color:#8a8f98;border-top:1px solid #eceef1">{footer}</td></tr>'
         '</table></td></tr></table></body></html>')
@@ -118,4 +203,5 @@ def is_page(text: str) -> bool:
     return text.startswith("<!doctype html>")
 
 
-__all__: List[str] = ["render", "without_image", "is_page", "COLOURS"]
+__all__: List[str] = ["render", "without_image", "is_page", "COLOURS",
+                      "card_html"]

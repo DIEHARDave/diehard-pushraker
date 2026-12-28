@@ -4,6 +4,29 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Printer Updates</title>
+<script>
+// Inside a page of another website, a click meant for that page could land
+// on an Update button here: then only a link that opens this page by itself
+// is shown. The printer's own web interface may show it.
+(function () {
+  let own = false;
+  try { own = window.top === window.self || window.top.location.hostname === location.hostname; } catch (e) {}
+  if (own) return;
+  try {
+    const from = location.ancestorOrigins && location.ancestorOrigins.length ? [...location.ancestorOrigins] : [document.referrer];
+    if (from.every(u => new URL(u).hostname === location.hostname)) return;
+  } catch (e) {}
+  const style = document.createElement("style");
+  style.textContent = "body > :not(.by-itself) { display:none !important }";
+  document.head.appendChild(style);
+  document.addEventListener("DOMContentLoaded", () => {
+    const a = document.createElement("a");
+    a.className = "by-itself"; a.target = "_blank"; a.rel = "noopener";
+    a.href = a.textContent = location.href;
+    document.body.prepend(a);
+  });
+})();
+</script>
 <!-- pushraker_updates: the confirm page behind the link buttons of the
      Discord update notice (webhook setups), part of diehard-pushraker.
      It talks to this printer's
