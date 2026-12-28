@@ -15,6 +15,7 @@ A missing value reads "n/a" and is false in an {% if %}. A line holding only
 lines written in the template stay.
 """
 
+import ast
 import functools
 import re
 import sys
@@ -530,6 +531,53 @@ def compile_template(text: str) -> jinja2.Template:
         raise TemplateError(f"line {e.lineno}: {e.message}") from None
 
 
+_EXPORT_CALLS = ("add", "update", "discard")
+
+
+def exports(text: str) -> Set[str]:
+    """The names a template hands back when it runs (render_vars: what a
+    notification then reads as its own topic, destinations...), whatever
+    in it does the setting. Read off the program Jinja itself makes of the
+    template: the same one a send runs, on whichever Jinja this is.
+    Raises TemplateError for a text Jinja can't read, and where that
+    program names them in a way not known here (so never a guess)."""
+    try:
+        tree = ast.parse(ENV.compile(_tag_lines(text), raw=True))
+    except jinja2.TemplateSyntaxError as e:
+        raise TemplateError(f"line {e.lineno}: {e.message}") from None
+    except (RecursionError, MemoryError, SyntaxError, ValueError):
+        raise TemplateError("too deeply nested to be checked") from None
+    names: Set[str] = set()
+    known: Set[int] = set()
+    try:
+        every = list(ast.walk(tree))
+    except RecursionError:
+        raise TemplateError("too deeply nested to be checked") from None
+    for node in every:
+        # context.exported_vars.add('a'), .update(('a', 'b')), .discard('a')
+        f = node.func if isinstance(node, ast.Call) else None
+        if not isinstance(f, ast.Attribute) or f.attr not in _EXPORT_CALLS \
+                or not isinstance(f.value, ast.Attribute) \
+                or f.value.attr != "exported_vars" \
+                or node.keywords or len(node.args) != 1:
+            continue
+        arg = node.args[0]
+        given = arg.elts if f.attr == "update" and isinstance(
+            arg, (ast.Tuple, ast.List, ast.Set)) else [arg]
+        if not all(isinstance(g, ast.Constant) and isinstance(g.value, str)
+                   for g in given):
+            continue
+        known.add(id(f.value))
+        if f.attr != "discard":
+            names.update(g.value for g in given)
+    for node in every:
+        if (isinstance(node, ast.Attribute) and id(node) not in known
+                and node.attr == "exported_vars") or (
+                isinstance(node, ast.Name) and node.id == "exported_vars"):
+            raise TemplateError("too deeply nested to be checked")
+    return names
+
+
 # A value still holding the # placeholder (job.filament#.name): the
 # number is to be typed in. Not a # inside a filter's text (|toolhead('T#')).
 RX_PLACEHOLDER = re.compile(r"(?<![\w'\"#])[a-z_]+\d*(?:\.\w+)*#[\w.]*")
@@ -649,7 +697,7 @@ def chains(text: str) -> List[Tuple[str, List[str]]]:
     ("printer", ["temperature_sensor cavity", "temperature"]). A name
     read with a computed key ends where the key is computed."""
     try:
-        ast = ENV.parse(_tag_lines(text))
+        tree = ENV.parse(_tag_lines(text))
     except jinja2.TemplateSyntaxError:
         return []
     found: List[Tuple[str, List[str]]] = []
@@ -682,7 +730,7 @@ def chains(text: str) -> List[Tuple[str, List[str]]]:
         for child in node.iter_child_nodes():
             walk(child)
 
-    walk(ast)
+    walk(tree)
     return found
 
 

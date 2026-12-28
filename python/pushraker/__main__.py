@@ -29,6 +29,7 @@ from typing import List, Optional
 
 from . import __version__
 from . import settings as cfgmod
+from . import sidebar
 
 SHIM_NAME = "pushraker.py"
 SECTION = "pushraker"
@@ -368,6 +369,13 @@ def cmd_uninstall(a: argparse.Namespace) -> int:
     if not a.klipper_include_dir and drop_section(
             p["printer_cfg"], f"include {KLIPPER_INCLUDE}", a.owner):
         removed.append(f"[include {KLIPPER_INCLUDE}] in {p['printer_cfg']}")
+    # Mainsail's sidebar link (sidebar.py)
+    try:
+        msg = sidebar.apply(os.path.dirname(p["store"].settings_path), False)
+    except Exception as e:
+        msg = f"Mainsail sidebar link not removed: {e}"
+    if msg:
+        print(msg)
     if a.purge:
         for path in (p["store"].settings_path, p["store"].secrets_path):
             if remove(path):
