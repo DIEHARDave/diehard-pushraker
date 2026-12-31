@@ -36,7 +36,7 @@
 #   name: U1
 #   snapshot_url: http://127.0.0.1/webcam/snapshot.jpg
 #   layers_complete: 2               # first-layer row: after layer 1, 2 or 3
-#   timezone: Asia/Jerusalem         # for ETA clock times (printer runs UTC)
+#   timezone: Etc/GMT                # for ETA clock times (printer runs UTC)
 #   web_ui_url: http://u1/           # links in the text (optional)
 #   camera_url: http://u1/webcam/webrtc
 #   started: render, ntfys://ntfy.example.com/u1?priority=default
@@ -556,6 +556,7 @@ def uptime_text(seconds: float) -> str:
 def shown(filename: str) -> str:
     """File name as shown to people: without the G-code extension (Klipper
     only prints .gcode, .gco and .g files)."""
+    filename = jj.whole_text(filename)
     low = filename.lower()
     for ext in GCODE_EXTS:
         if low.endswith(ext) and len(filename) > len(ext):
@@ -2926,7 +2927,10 @@ class PushNotifications:
             return None
         now = datetime.datetime.now(tz) if tz else \
             datetime.datetime.now()
-        at = now + datetime.timedelta(seconds=max(0., left))
+        try:
+            at = now + datetime.timedelta(seconds=max(0., left))
+        except (OverflowError, ValueError):
+            return None         # (further than there are dates)
         return tp.Clock(at, (at.date() - now.date()).days)
 
     def _clock_at(self, at: Optional[Any],
@@ -4276,7 +4280,7 @@ class PushNotifications:
         per version of the file."""
         if fm is None:
             fm = self.server.lookup_component("file_manager")
-        meta = fm.get_metadata_storage().get(filename, {}) or {}
+        meta = gmeta.sane(fm.get_metadata_storage().get(filename, {}) or {})
         if not filename:
             return dict(meta)
         try:
@@ -4990,7 +4994,10 @@ class PushNotifications:
         if tz is None:
             return ""
         now = datetime.datetime.now(tz)
-        at = now + datetime.timedelta(seconds=seconds_from_now)
+        try:
+            at = now + datetime.timedelta(seconds=seconds_from_now)
+        except (OverflowError, ValueError):
+            return ""           # (further than there are dates)
         days = (at.date() - now.date()).days
         return at.strftime("%H:%M") if days == 0 else \
             f"+{days}d {at.strftime('%H:%M')}"

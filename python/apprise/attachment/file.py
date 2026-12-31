@@ -27,10 +27,12 @@
 
 import os
 import re
+from typing import Any
 
 from ..common import ContentLocation
 from ..locale import gettext_lazy as _
 from ..utils.disk import path_decode
+from ..utils.parse import url_decode
 from .base import AttachBase
 
 
@@ -54,6 +56,10 @@ class AttachFile(AttachBase):
         # Store path but mark it dirty since we have not performed any
         # verification at this point.
         self.dirty_path = path_decode(path)
+
+        # The file name as given.  The path rules may later point dirty_path
+        # at the file a link leads to, but the attachment keeps this name.
+        self.given_name = os.path.basename(self.dirty_path)
 
         # Track our file as it was saved.  URLs always use forward slashes,
         # so Windows backslashes are swapped out for them here.
@@ -83,7 +89,7 @@ class AttachFile(AttachBase):
             ),
         )
 
-    def download(self, **kwargs):
+    def download(self, **kwargs: Any) -> bool:
         """Perform retrieval of our data.
 
         For file base attachments, our data already exists, so we only need to
@@ -94,20 +100,19 @@ class AttachFile(AttachBase):
             # our content is inaccessible
             return False
 
-        # Ensure any existing content set has been invalidated
-        self.invalidate()
-
+        # Verify the file is still present.  Handles already opened stay
+        # open, since services sending in parallel may still be reading them.
         try:
             if not os.path.isfile(self.dirty_path):
                 return False
 
+            # The file can still be removed right after the check above
+            size = os.path.getsize(self.dirty_path)
+
         except OSError:
             return False
 
-        if (
-            self.max_file_size > 0
-            and os.path.getsize(self.dirty_path) > self.max_file_size
-        ):
+        if self.max_file_size > 0 and size > self.max_file_size:
             # The content to attach is to large
             self.logger.error(
                 "Content exceeds allowable maximum file length"
@@ -121,7 +126,7 @@ class AttachFile(AttachBase):
         # We're good to go if we get here. Set our minimum requirements of
         # a call do download() before returning a success
         self.download_path = self.dirty_path
-        self.detected_name = os.path.basename(self.download_path)
+        self.detected_name = self.given_name
 
         # We don't need to set our self.detected_mimetype as it can be
         # pulled at the time it's needed based on the detected_name
@@ -141,5 +146,5 @@ class AttachFile(AttachBase):
         if not match:
             return None
 
-        results["path"] = AttachFile.unquote(match.group("path"))
+        results["path"] = url_decode(match.group("path"))
         return results

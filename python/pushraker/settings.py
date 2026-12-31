@@ -1752,8 +1752,8 @@ def backup(s: Dict[str, Any], version: str, created: str,
 
 
 # What the Restore dialog says about a backup before it is restored: only
-# the lines that apply, never asking the user to set anything up (noon
-# checks this wording; it lives here alone)
+# the lines that apply, never asking the user to set anything up (this
+# wording is checked by hand; it lives here alone)
 RESTORE_NOTES = {
     "older": "Backup from pushraker {version} (older).",
     "newer": "Backup from pushraker {version} (newer).",
@@ -1842,8 +1842,8 @@ ROW_KEYS = ("enabled", "priority", "email")
 # whoever knows it reads it): never in a file, never taken from one
 FILE_TEMPLATE_FIELDS = tuple(f for f in TEMPLATE_FIELDS if f != "topic")
 FILE_CUSTOM_FIELDS = tuple(k for k in CUSTOM_DEFAULT if k != "topic")
-# What the Import dialog says, only the lines that apply (noon checks this
-# wording; it lives here alone)
+# What the Import dialog says, only the lines that apply (this wording is
+# checked by hand; it lives here alone)
 IMPORT_NOTES = {
     "older": "From pushraker {version} (older).",
     "newer": "From pushraker {version} (newer).",

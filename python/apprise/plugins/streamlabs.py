@@ -35,11 +35,12 @@
 # API Documentation on Webhooks:
 #    - https://dev.streamlabs.com/
 #
+import math
 from typing import Any
 
 import requests
 
-from ..common import NotifyType
+from ..common import NotifyType, OverflowMode
 from ..exception import AppriseImproperlyConfigured
 from ..locale import gettext_lazy as _
 from ..utils.parse import parse_choice, validate_regex
@@ -94,8 +95,14 @@ class NotifyStreamlabs(NotifyBase):
     # Streamlabs Api endpoint
     notify_url = "https://streamlabs.com/api/v1.0/"
 
-    # The maximum allowable characters allowed in the body per message
-    body_maxlen = 255
+    # body_maxlen is set below as a @property.
+
+    # Shorten long messages by default, so they are not refused
+    overflow_mode = OverflowMode.TRUNCATE
+
+    # Streamlabs does not publish a rate limit; a short pause between
+    # requests avoids flooding it
+    request_rate_per_sec = 0.2
 
     # Define object templates
     templates = ("{schema}://{access_token}/",)
@@ -154,7 +161,7 @@ class NotifyStreamlabs(NotifyBase):
             },
             "amount": {
                 "name": _("Amount"),
-                "type": "int",
+                "type": "float",
                 "default": 0,
                 "min": 0,
             },
@@ -209,17 +216,21 @@ class NotifyStreamlabs(NotifyBase):
 
         # Store the call
         try:
-            if call not in STRMLABS_CALLS:
+            self.call = parse_choice(call, STRMLABS_CALLS)
+            if not self.call:
                 # allow the outer except to handle this common response
                 raise
-            else:
-                self.call = call
+
         except Exception as e:
             # Invalid region specified
             msg = f"The streamlabs call specified ({call}) is invalid."
             self.logger.warning(msg)
             self.logger.debug(f"Socket Exception: {e!s}")
             raise AppriseImproperlyConfigured(msg) from None
+
+        if self.call == StrmlabsCall.DONATION:
+            # Donations have no title field, so the title joins the body
+            self.title_maxlen = 0
 
         # Store the alert_type
         # only applicable when calling /alerts
@@ -242,12 +253,47 @@ class NotifyStreamlabs(NotifyBase):
         # params only applicable when calling /alerts
         self.image_href = image_href
         self.sound_href = sound_href
-        self.duration = duration
+
+        # How long the alert shows, in milliseconds
+        try:
+            self.duration = int(duration)
+            if self.duration < self.template_args["duration"]["min"]:
+                # allow the outer except to handle this common response
+                raise ValueError
+
+        except (TypeError, ValueError, OverflowError):
+            # Not a whole number, or below the minimum
+            msg = (
+                f"An invalid Streamlabs alert duration ({duration}) was "
+                "specified."
+            )
+            self.logger.warning(msg)
+            raise AppriseImproperlyConfigured(msg) from None
+
         self.special_text_color = special_text_color
 
         # only applicable when calling /donations
-        # The amount of this donation.
-        self.amount = amount
+        # The amount of this donation; Streamlabs takes decimals (4.99)
+        try:
+            amount_ = float(amount)
+            if not (
+                math.isfinite(amount_)
+                and amount_ >= self.template_args["amount"]["min"]
+            ):
+                # allow the outer except to handle this common response
+                raise ValueError
+
+        except (TypeError, ValueError, OverflowError):
+            # Not a usable number, or below the minimum
+            msg = (
+                f"An invalid Streamlabs donation amount ({amount}) was "
+                "specified."
+            )
+            self.logger.warning(msg)
+            raise AppriseImproperlyConfigured(msg) from None
+
+        # Keep whole amounts free of a trailing .0 (20 and not 20.0)
+        self.amount = int(amount_) if amount_.is_integer() else amount_
 
         # only applicable when calling /donations
         # The 3 letter currency code for this donation.
@@ -304,6 +350,9 @@ class NotifyStreamlabs(NotifyBase):
                 "special_text_color": self.special_text_color,
             }
 
+            # Always call throttle before any remote server i/o is made
+            self.throttle()
+
             try:
                 r = requests.post(
                     self.notify_url + self.call.lower(),
@@ -345,19 +394,18 @@ class NotifyStreamlabs(NotifyBase):
 
         if self.call == StrmlabsCall.DONATION:
             # Donations have no title field, so the title (when given)
-            # is placed on the first line of the message instead
-            message = f"{title}\r\n{body}" if title else body
-
+            # is already on the first line of the body
             data = {
                 "name": self.name,
                 "identifier": self.identifier,
                 "amount": self.amount,
                 "currency": self.currency,
                 "access_token": self.access_token,
-                # The donation message must be less than 255 characters
-                # See: https://dev.streamlabs.com/v1.0/reference/donations-1
-                "message": message[:254],
+                "message": body,
             }
+
+            # Always call throttle before any remote server i/o is made
+            self.throttle()
 
             try:
                 r = requests.post(
@@ -399,6 +447,20 @@ class NotifyStreamlabs(NotifyBase):
         return True
 
     @property
+    def body_maxlen(self) -> int:
+        """The maximum allowable characters allowed in the body per message.
+
+        A donation must be less than 255 characters. Streamlabs lists no limit
+        for alerts, so they use the Apprise default.
+        See: https://dev.streamlabs.com/v1.0/reference/donations-1
+        """
+        return (
+            254
+            if self.call == StrmlabsCall.DONATION
+            else NotifyBase.body_maxlen
+        )
+
+    @property
     def url_identifier(self):
         """Returns all of the identifiers that make this URL unique from
         another simliar one.
@@ -426,12 +488,11 @@ class NotifyStreamlabs(NotifyBase):
             "special_text_color": self.special_text_color,
         }
 
-        # Extend our parameters
-        params.update(self.url_parameters(privacy=privacy, *args, **kwargs))
-        return "{schema}://{access_token}/?{params}".format(
-            schema=self.secure_protocol,
-            access_token=self.pprint(self.access_token, privacy, safe=""),
-            params=NotifyStreamlabs.urlencode(params),
+        # Return our constructed URL
+        return self.construct_url(
+            host=self.pprint(self.access_token, privacy, quote=False),
+            params=params,
+            privacy=privacy,
         )
 
     @staticmethod
@@ -448,60 +509,42 @@ class NotifyStreamlabs(NotifyBase):
             return results
 
         # Store our access code
-        access_token = NotifyStreamlabs.unquote(results["host"])
+        access_token = results["host"]
         results["access_token"] = access_token
 
         # call
         if "call" in results["qsd"] and results["qsd"]["call"]:
-            results["call"] = NotifyStreamlabs.unquote(
-                results["qsd"]["call"].strip().upper()
-            )
+            results["call"] = results["qsd"]["call"].strip().upper()
         # donation - amount
         if "amount" in results["qsd"] and results["qsd"]["amount"]:
-            results["amount"] = NotifyStreamlabs.unquote(
-                results["qsd"]["amount"]
-            )
+            results["amount"] = results["qsd"]["amount"]
         # donation - currency
         if "currency" in results["qsd"] and results["qsd"]["currency"]:
-            results["currency"] = NotifyStreamlabs.unquote(
-                results["qsd"]["currency"].strip().upper()
-            )
+            results["currency"] = results["qsd"]["currency"].strip().upper()
         # donation - name
         if "name" in results["qsd"] and results["qsd"]["name"]:
-            results["name"] = NotifyStreamlabs.unquote(
-                results["qsd"]["name"].strip()
-            )
+            results["name"] = results["qsd"]["name"].strip()
         # donation - identifier
         if "identifier" in results["qsd"] and results["qsd"]["identifier"]:
-            results["identifier"] = NotifyStreamlabs.unquote(
-                results["qsd"]["identifier"].strip()
-            )
+            results["identifier"] = results["qsd"]["identifier"].strip()
         # alert - alert_type
         if "alert_type" in results["qsd"] and results["qsd"]["alert_type"]:
-            results["alert_type"] = NotifyStreamlabs.unquote(
-                results["qsd"]["alert_type"]
-            )
+            results["alert_type"] = results["qsd"]["alert_type"]
         # alert - image_href
         if "image_href" in results["qsd"] and results["qsd"]["image_href"]:
-            results["image_href"] = NotifyStreamlabs.unquote(
-                results["qsd"]["image_href"]
-            )
+            results["image_href"] = results["qsd"]["image_href"]
         # alert - sound_href
         if "sound_href" in results["qsd"] and results["qsd"]["sound_href"]:
-            results["sound_href"] = NotifyStreamlabs.unquote(
-                results["qsd"]["sound_href"].strip()
-            )
+            results["sound_href"] = results["qsd"]["sound_href"].strip()
         # alert - duration
         if "duration" in results["qsd"] and results["qsd"]["duration"]:
-            results["duration"] = NotifyStreamlabs.unquote(
-                results["qsd"]["duration"].strip().upper()
-            )
+            results["duration"] = results["qsd"]["duration"].strip()
         # alert - special_text_color
         if (
             "special_text_color" in results["qsd"]
             and results["qsd"]["special_text_color"]
         ):
-            results["special_text_color"] = NotifyStreamlabs.unquote(
+            results["special_text_color"] = (
                 results["qsd"]["special_text_color"].strip().upper()
             )
 

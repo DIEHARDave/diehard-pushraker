@@ -38,12 +38,11 @@
 #
 # Resources:
 # - https://www.pingram.io/docs/api-reference
+# - https://www.pingram.io/docs/api-reference/operations/email_send
 # - https://www.pingram.io/docs/api-reference/operations/keys_createapikey
 
 from __future__ import annotations
 
-from email.utils import formataddr
-from itertools import chain
 from json import dumps, loads
 import re
 
@@ -54,11 +53,14 @@ from ..conversion import convert_between
 from ..exception import AppriseImproperlyConfigured
 from ..locale import gettext_lazy as _
 from ..utils.parse import (
+    format_email,
+    format_emails,
     is_email,
     is_phone_no,
     parse_choice,
     parse_emails,
     parse_list,
+    parse_sender,
     validate_regex,
 )
 from .base import NotifyBase
@@ -291,9 +293,7 @@ class NotifyPingram(NotifyBase):
             apikey, *self.template_tokens["apikey"]["regex"]
         )
         if not self.apikey:
-            msg = "An invalid Pingram API Key ({}) was specified.".format(
-                apikey
-            )
+            msg = "An invalid Pingram API Key was specified."
             self.logger.warning(msg)
             raise AppriseImproperlyConfigured(msg)
 
@@ -304,15 +304,16 @@ class NotifyPingram(NotifyBase):
         from_addr_ = [self.app_id, ""]
         self.from_addr = None
         if isinstance(from_addr, str):
-            result = is_email(from_addr)
-            if result:
-                from_addr_ = (
-                    result["name"] if result["name"] else from_addr_[0],
-                    result["full_email"],
-                )
-            else:
-                # Only update the string but use the already detected info
-                from_addr_[0] = from_addr
+            # The sender is one name, one address, or both
+            sender = parse_sender(from_addr)
+            if not sender:
+                # Refused, so mail is never quietly sent from another address
+                msg = f"Invalid ~From~ email specified: {from_addr!r}"
+                self.logger.warning(msg)
+                raise AppriseImproperlyConfigured(msg)
+
+            # Our own name is used when there isn't one
+            from_addr_ = (sender[0] or from_addr_[0], sender[1])
 
             # Store our lookup
             self.from_addr = from_addr_[1]
@@ -320,15 +321,18 @@ class NotifyPingram(NotifyBase):
 
         # Prepare our Reply-To Address
         self.reply_to = {}
-        if isinstance(reply_to, str):
-            result = is_email(reply_to)
-            if result and "full_email" in result:
+        if reply_to and isinstance(reply_to, str):
+            result = parse_sender(reply_to)
+            if result and result[1]:
                 self.reply_to = {
-                    "senderName": result["name"]
-                    if result["name"]
-                    else from_addr_[0],
-                    "senderEmail": result["full_email"],
+                    "senderName": result[0] or from_addr_[0],
+                    "senderEmail": result[1],
                 }
+
+            else:
+                self.logger.warning(
+                    "Dropped invalid Reply-To email (%r) specified.", reply_to
+                )
 
         # Resolve our mode
         if mode and isinstance(mode, str) and mode.strip():
@@ -409,8 +413,32 @@ class NotifyPingram(NotifyBase):
         # enough on its own to identify a new target.
         self.targets = []
         if targets:
+            entries = []
+            for entry in parse_emails(targets):
+                # Ids and phone numbers may be ahead of an email
+                words = entry.split(" ")
+                start = 0
+                while start < len(words) - 1 and (
+                    IS_VALID_ID_RE.match(words[start])
+                    or is_phone_no(words[start])
+                ):
+                    start += 1
+
+                # What is left is an email (and its name), or a single word
+                last = " ".join(words[start:])
+                if start and not (
+                    is_email(last)
+                    or is_phone_no(last)
+                    or IS_VALID_ID_RE.match(last)
+                ):
+                    # The email can't be used, so the whole entry is invalid
+                    entries.append(entry)
+                    continue
+
+                entries += [*words[:start], last]
+
             current_target = {}
-            for entry in parse_list(targets, sort=False):
+            for entry in entries:
                 result = is_email(entry)
                 if result:
                     if "email" not in current_target:
@@ -431,10 +459,10 @@ class NotifyPingram(NotifyBase):
 
                 result = is_phone_no(entry)
                 if result:
+                    # Keep the leading + when the number was given with one
+                    number = ("+" if entry[0] == "+" else "") + result["full"]
                     if "number" not in current_target:
-                        current_target["number"] = (
-                            "+" if entry[0] == "+" else ""
-                        ) + result["full"]
+                        current_target["number"] = number
                         if not self.channels:
                             self.channels.add(PingramChannel.SMS)
                             self.logger.info(
@@ -446,7 +474,7 @@ class NotifyPingram(NotifyBase):
                     # Flush our current target and start a new one; a
                     # recipient id is never required to pair with it
                     self.targets.append(current_target)
-                    current_target = {"number": result["full"]}
+                    current_target = {"number": number}
                     continue
 
                 result = IS_VALID_ID_RE.match(entry)
@@ -461,7 +489,7 @@ class NotifyPingram(NotifyBase):
                     continue
 
                 self.logger.warning(
-                    f"Dropped invalid Pingram target ({entry}) specified"
+                    f"Dropped invalid Pingram target ({entry!r}) specified"
                 )
                 self._invalid_targets.append(entry)
                 continue
@@ -481,7 +509,7 @@ class NotifyPingram(NotifyBase):
                 continue
 
             self.logger.warning(
-                "Dropped invalid Carbon Copy email ({}) specified.".format(
+                "Dropped invalid Carbon Copy email ({!r}) specified.".format(
                     recipient
                 ),
             )
@@ -497,7 +525,7 @@ class NotifyPingram(NotifyBase):
 
             self.logger.warning(
                 "Dropped invalid Blind Carbon Copy email "
-                "({}) specified.".format(recipient),
+                "({!r}) specified.".format(recipient),
             )
 
         # Template functionality
@@ -525,44 +553,18 @@ class NotifyPingram(NotifyBase):
             "mode": self.mode,
         }
 
-        # Extend our parameters
-        params.update(self.url_parameters(privacy=privacy, *args, **kwargs))
-
         if len(self.cc) > 0:
             # Handle our Carbon Copy Addresses
-            params["cc"] = ",".join(
-                [
-                    formataddr(
-                        (self.names.get(e, False), e),
-                        # Swap comma for its escaped url code (if
-                        # detected) since we use it as a delimiter
-                        charset="utf-8",
-                    ).replace(",", "%2C")
-                    for e in self.cc
-                ]
-            )
+            params["cc"] = format_emails(self.cc, self.names)
 
         if len(self.bcc) > 0:
             # Handle our Blind Carbon Copy Addresses
-            params["bcc"] = ",".join(
-                [
-                    formataddr(
-                        (self.names.get(e, False), e),
-                        # Swap comma for its escaped url code (if
-                        # detected) since we use it as a delimiter
-                        charset="utf-8",
-                    ).replace(",", "%2C")
-                    for e in self.bcc
-                ]
-            )
+            params["bcc"] = format_emails(self.bcc, self.names)
 
         if self.reply_to:
             # Handle our Reply-To Address
-            params["reply"] = formataddr(
-                (self.reply_to["senderName"], self.reply_to["senderEmail"]),
-                # Swap comma for its escaped url code (if detected) since
-                # we're using that as a delimiter
-                charset="utf-8",
+            params["reply"] = format_email(
+                self.reply_to["senderEmail"], self.reply_to["senderName"]
             )
 
         if self.channels:
@@ -578,38 +580,31 @@ class NotifyPingram(NotifyBase):
             params["from"] = (
                 self.from_addr
                 if self.names[self.from_addr] == self.app_id
-                else formataddr(
-                    (self.names[self.from_addr], self.from_addr),
-                    charset="utf-8",
-                )
+                else format_email(self.from_addr, self.names[self.from_addr])
             )
 
         # Store any template entries if specified
-        params.update({f":{k}": v for k, v in self.tokens.items()})
+        params.update(self.url_kwargs(":", self.tokens, privacy))
 
         targets = []
         for target in self.targets:
-            # A recipient id is always optional for a Pingram API key
-            if "id" in target:
-                targets.append(f"@{target['id']}")
-            if "number" in target:
-                targets.append(f"{target['number']}")
-            if "email" in target:
-                targets.append(f"{target['email']}")
+            # A recipient id is always optional for a Pingram API key.
+            # Details are written in the order they were read, so each one
+            # stays with the same recipient when this URL is loaded again.
+            targets.extend(
+                f"@{value}" if key == "id" else value
+                for key, value in target.items()
+            )
 
-        mtype = (
-            f"{self.message_type}@"
+        # Return our constructed URL
+        return self.construct_url(
+            user=self.message_type
             if self.message_type != self.default_message_type
-            else ""
-        )
-        return "{schema}://{mtype}{apikey}/{targets}?{params}".format(
-            schema=self.secure_protocol,
-            mtype=mtype,
-            apikey=self.pprint(self.apikey, privacy, safe=""),
-            targets=NotifyPingram.quote(
-                "/".join(chain(targets, self._invalid_targets)), safe="/"
-            ),
-            params=NotifyPingram.urlencode(params),
+            else None,
+            host=self.pprint(self.apikey, privacy, quote=False),
+            targets=[*targets, *self._invalid_targets],
+            params=params,
+            privacy=privacy,
         )
 
     def __len__(self):
@@ -768,8 +763,6 @@ class NotifyPingram(NotifyBase):
                         }
                     )
 
-        # Copy our list to work with
-        targets = list(self.targets)
         if self.from_addr:
             payload_.update(
                 {
@@ -782,28 +775,33 @@ class NotifyPingram(NotifyBase):
                 }
             )
 
-        elif self.cc or self.bcc:
+        elif self.cc or self.bcc or self.reply_to:
             # Set up shell
             payload_.update({"options": {"email": {}}})
 
-        while len(targets) > 0:
-            target = targets.pop(0)
+        if self.reply_to:
+            # Replies go to this address instead of the sender
+            payload_["options"]["email"]["replyToAddresses"] = [
+                self.reply_to["senderEmail"]
+            ]
 
+        for target in self.targets:
             # Create a copy of our template
             payload = payload_.copy()
+            if "options" in payload_:
+                # Each recipient has their own CC and BCC lists, so give each
+                # one a separate copy of the email options.
+                payload["options"] = {
+                    "email": payload_["options"]["email"].copy()
+                }
 
             # the cc, bcc, to field must be unique or the send will fail,
             # the below code prepares this by ensuring the target isn't in
             # the cc list or bcc list. It also makes sure the cc list does
-            # not contain any of the bcc entries
-            if "email" in target:
-                cc = self.cc - self.bcc - {target["email"]}
-                bcc = self.bcc - {target["email"]}
-
-            else:
-                # Assume defaults
-                cc = self.cc
-                bcc = self.bcc
+            # not contain any of the bcc entries. A target known only by its
+            # id or phone number has no email to take out
+            cc = self.cc - self.bcc - {target.get("email")}
+            bcc = self.bcc - {target.get("email")}
 
             #
             # Prepare our 'to'
@@ -837,8 +835,8 @@ class NotifyPingram(NotifyBase):
             self.logger.warning("There are no Pingram recipients to notify")
             return False
 
-        # Prepare our URL
-        url = f"{PINGRAM_API_LOOKUP[self.region]}/send"
+        # Prepare our base URL
+        base_url = PINGRAM_API_LOOKUP[self.region]
 
         headers = {
             "User-Agent": self.app_id,
@@ -866,6 +864,27 @@ class NotifyPingram(NotifyBase):
             if self.is_delivered(target_desc):
                 continue
 
+            # An email sent straight to an address has its own endpoint.
+            # Templates, combined targets and other channels use /send.
+            if (
+                self.mode == PingramMode.MESSAGE
+                and self.channels == {PingramChannel.EMAIL}
+                and set(payload["to"]) == {"email"}
+            ):
+                url = f"{base_url}/email"
+
+                # This endpoint takes every option at the top level
+                payload = {
+                    "type": payload["type"],
+                    "to": payload["to"]["email"],
+                    "subject": payload["email"]["subject"],
+                    "html": payload["email"]["html"],
+                    **payload.get("options", {}).get("email", {}),
+                }
+
+            else:
+                url = f"{base_url}/send"
+
             # Perform our post
             self.logger.debug(
                 "Pingram POST URL: {} (cert_verify={!r})".format(
@@ -887,13 +906,14 @@ class NotifyPingram(NotifyBase):
                 )
 
                 try:
-                    loads(r.content)
+                    content = loads(r.content)
 
-                except (AttributeError, TypeError, ValueError):
+                except (AttributeError, RecursionError, TypeError, ValueError):
                     # This gets thrown if we can't parse our JSON Response
                     #  - ValueError = r.content is Unparsable
                     #  - TypeError = r.content is None
                     #  - AttributeError = r is None
+                    #  - RecursionError = r.content is nested too deeply
                     self.logger.warning(
                         "Invalid response from Pingram server."
                     )
@@ -924,6 +944,21 @@ class NotifyPingram(NotifyBase):
                         status_str,
                         ", " if status_str else "",
                         status_code,
+                    )
+
+                    self.logger.debug(
+                        "Response Details:\r\n%r", (r.content or b"")[:2000]
+                    )
+
+                    # Record our failure
+                    has_error = True
+                    continue
+
+                elif isinstance(content, dict) and content.get("error"):
+                    # Pingram can report a failed email in a 200 response
+                    self.logger.warning(
+                        "Pingram refused the notification to %s.",
+                        target_desc,
                     )
 
                     self.logger.debug(
@@ -970,14 +1005,12 @@ class NotifyPingram(NotifyBase):
         # Prepare our targets (starting with our host)
         results["targets"] = []
         if results["host"]:
-            results["targets"].append(NotifyPingram.unquote(results["host"]))
+            results["targets"].append(results["host"])
 
         # For tracking email sources
         results["from_addr"] = None
         if "from" in results["qsd"] and len(results["qsd"]["from"]):
-            results["from_addr"] = NotifyPingram.unquote(
-                results["qsd"]["from"].rstrip()
-            )
+            results["from_addr"] = results["qsd"]["from"]
 
         # First element is the API Key; the rest are targets
         results["targets"] += NotifyPingram.split_path(results["fullpath"])
@@ -985,51 +1018,43 @@ class NotifyPingram(NotifyBase):
         # check for our api key
         if "apikey" in results["qsd"] and len(results["qsd"]["apikey"]):
             # Store our API Key
-            results["apikey"] = NotifyPingram.unquote(results["qsd"]["apikey"])
+            results["apikey"] = results["qsd"]["apikey"]
 
         elif results["targets"]:
             # Store our API Key
             results["apikey"] = results["targets"].pop(0)
 
         if "region" in results["qsd"] and len(results["qsd"]["region"]):
-            results["region"] = NotifyPingram.unquote(results["qsd"]["region"])
+            results["region"] = results["qsd"]["region"]
 
         if "channels" in results["qsd"] and len(results["qsd"]["channels"]):
-            results["channels"] = NotifyPingram.unquote(
-                results["qsd"]["channels"]
-            )
+            results["channels"] = results["qsd"]["channels"]
 
         if "mode" in results["qsd"] and len(results["qsd"]["mode"]):
-            results["mode"] = NotifyPingram.unquote(results["qsd"]["mode"])
+            results["mode"] = results["qsd"]["mode"]
 
         if "reply" in results["qsd"] and len(results["qsd"]["reply"]):
-            results["reply_to"] = NotifyPingram.unquote(
-                results["qsd"]["reply"]
-            )
+            results["reply_to"] = results["qsd"]["reply"]
 
         # Handling of Message Type
         if "type" in results["qsd"] and len(results["qsd"]["type"]):
-            results["message_type"] = NotifyPingram.unquote(
-                results["qsd"]["type"]
-            )
+            results["message_type"] = results["qsd"]["type"]
 
         elif results["user"]:
             # Pull from user
-            results["message_type"] = NotifyPingram.unquote(results["user"])
+            results["message_type"] = results["user"]
 
         # The 'to' makes it easier to use yaml configuration
         if "to" in results["qsd"] and len(results["qsd"]["to"]):
-            results["targets"].append(
-                NotifyPingram.unquote(results["qsd"]["to"])
-            )
+            results["targets"].append(results["qsd"]["to"])
 
         # Handle Carbon Copy Addresses
         if "cc" in results["qsd"] and len(results["qsd"]["cc"]):
-            results["cc"] = NotifyPingram.unquote(results["qsd"]["cc"])
+            results["cc"] = results["qsd"]["cc"]
 
         # Handle Blind Carbon Copy Addresses
         if "bcc" in results["qsd"] and len(results["qsd"]["bcc"]):
-            results["bcc"] = NotifyPingram.unquote(results["qsd"]["bcc"])
+            results["bcc"] = results["qsd"]["bcc"]
 
         # Store our tokens
         results["tokens"] = results["qsd:"]

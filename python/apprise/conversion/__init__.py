@@ -28,7 +28,9 @@
 # Conversion is split by format, HTML, CommonMark repair, and dialect fitting.
 # Supported helpers are re-exported from ``apprise.conversion``.
 from .commonmark import (
+    COMMONMARK_ESCAPABLE,
     MAX_LINK_DEPTH,
+    commonmark_bullet_start,
     commonmark_can_close_emphasis,
     commonmark_can_open_emphasis,
     commonmark_decode_backslash_escapes,
@@ -75,12 +77,14 @@ from .html import (
 
 __all__ = [
     "BLOCKQUOTE_DEPTH_MAX",
+    "COMMONMARK_ESCAPABLE",
     "LIST_DEPTH_MAX",
     "MAX_FRAME_DEPTH",
     "MAX_LINK_DEPTH",
     "HTMLConverter",
     "HTMLMarkdownConverter",
     "HTMLTagReducer",
+    "commonmark_bullet_start",
     "commonmark_can_close_emphasis",
     "commonmark_can_open_emphasis",
     "commonmark_decode_backslash_escapes",

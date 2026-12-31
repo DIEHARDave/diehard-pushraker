@@ -56,12 +56,14 @@
 
 from json import dumps
 import re
+from typing import Any
 
 import requests
 
 from ..common import NotifyType
 from ..exception import AppriseImproperlyConfigured
 from ..locale import gettext_lazy as _
+from ..utils.json import requests_json_payload
 from ..utils.parse import validate_regex
 from .base import NotifyBase
 
@@ -86,6 +88,9 @@ class NotifyWeComBot(NotifyBase):
 
     # WeCom Bot text messages are limited to 2048 bytes
     body_maxlen = 2048
+
+    # WeCom counts the message in bytes
+    maxlen_in_bytes = True
 
     # Define object templates
     templates = ("{schema}://{key}",)
@@ -127,7 +132,7 @@ class NotifyWeComBot(NotifyBase):
         # Assign our bot webhook
         self.key = validate_regex(key, *self.template_tokens["key"]["regex"])
         if not self.key:
-            msg = f"An invalid WeCom Bot Webhook Key ({key}) was specified."
+            msg = "An invalid WeCom Bot Webhook Key was specified."
             self.logger.warning(msg)
             raise AppriseImproperlyConfigured(msg)
 
@@ -149,17 +154,20 @@ class NotifyWeComBot(NotifyBase):
     def url(self, privacy=False, *args, **kwargs):
         """Returns the URL built dynamically based on specified arguments."""
 
-        # Prepare our parameters
-        params = self.url_parameters(privacy=privacy, *args, **kwargs)
-
-        return "{schema}://{key}/?{params}".format(
-            schema=self.secure_protocol,
-            key=self.pprint(self.key, privacy, safe=""),
-            params=NotifyWeComBot.urlencode(params),
+        # Return our constructed URL
+        return self.construct_url(
+            host=self.pprint(self.key, privacy, quote=False),
+            privacy=privacy,
         )
 
-    def send(self, body, title="", notify_type=NotifyType.INFO, **kwargs):
-        """Wrapper to _send since we can alert more then one channel."""
+    def send(
+        self,
+        body: str,
+        title: str = "",
+        notify_type: NotifyType = NotifyType.INFO,
+        **kwargs: Any,
+    ) -> bool:
+        """Perform WeCom Bot Notification."""
 
         # prepare our headers
         headers = {
@@ -175,11 +183,13 @@ class NotifyWeComBot(NotifyBase):
             },
         }
 
+        # Some Debug Logging
         self.logger.debug(
-            "WeCom Bot GET URL:"
-            f" {self.api_url} (cert_verify={self.verify_certificate!r})"
+            "WeCom Bot POST URL: %s (cert_verify=%r)",
+            self.api_url,
+            self.verify_certificate,
         )
-        self.logger.debug(f"WeCom Bot Payload: {payload!s}")
+        self.logger.debug("WeCom Bot Payload: %s", payload)
 
         # Always call throttle before any remote server i/o is made
         self.throttle()
@@ -207,20 +217,49 @@ class NotifyWeComBot(NotifyBase):
                 )
 
                 self.logger.debug(
-                    "Response Details:\r\n%r", (r.content or b"")[:2000]
+                    "Response Details:\r\n%r",
+                    (r.content or b"")[:2000],
                 )
 
                 # Return; we're done
                 return False
 
             else:
+                # Extract JSON Payload
+                content = requests_json_payload(r)
+
+                # WeCom answers a refused message with HTTP 200 and a
+                # non-zero errcode, so the response body needs inspecting.
+                errcode = content.get("errcode")
+
+                # A code of 0 is a success
+                if errcode:
+                    try:
+                        # Only a number is shown in our warning
+                        error = int(errcode)
+
+                    except (OverflowError, TypeError, ValueError):
+                        # Not a number; the debug output holds the reply
+                        error = None
+
+                    self.logger.warning(
+                        "WeCom Bot refused the notification: error=%s.", error
+                    )
+
+                    self.logger.debug(
+                        "Response Details:\r\n%r", (r.content or b"")[:2000]
+                    )
+
+                    # Return; we're done
+                    return False
+
                 self.logger.info("Sent WeCom Bot notification.")
 
         except requests.RequestException as e:
             self.logger.warning(
                 "A Connection error occurred sending WeCom Bot notification."
             )
-            self.logger.debug(f"Socket Exception: {e!s}")
+            self.logger.debug("Socket Exception: %s", str(e))
 
             # Return; we're done
             return False
@@ -238,11 +277,11 @@ class NotifyWeComBot(NotifyBase):
             return results
 
         # The first token is stored in the hostname
-        results["key"] = NotifyWeComBot.unquote(results["host"])
+        results["key"] = results["host"]
 
         # The 'key' makes it easier to use yaml configuration
         if "key" in results["qsd"] and len(results["qsd"]["key"]):
-            results["key"] = NotifyWeComBot.unquote(results["qsd"]["key"])
+            results["key"] = results["qsd"]["key"]
 
         return results
 

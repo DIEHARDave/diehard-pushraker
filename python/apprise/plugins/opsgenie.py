@@ -46,13 +46,15 @@
 # API Integration Docs: https://docs.opsgenie.com/docs/api-integration
 
 import hashlib
-from json import dumps, loads
+from json import dumps
+import re
 
 import requests
 
 from ..common import NotifyType, PersistentStoreMode
 from ..exception import AppriseImproperlyConfigured
 from ..locale import gettext_lazy as _
+from ..utils.json import requests_json_payload
 from ..utils.parse import (
     is_uuid,
     parse_bool,
@@ -133,11 +135,12 @@ OPSGENIE_REGIONS = (
 
 # Priorities
 class OpsgeniePriority:
-    LOW = 1
-    MODERATE = 2
+    # Values follow the API's P1 (critical) to P5 (informational) levels
+    LOW = 5
+    MODERATE = 4
     NORMAL = 3
-    HIGH = 4
-    EMERGENCY = 5
+    HIGH = 2
+    EMERGENCY = 1
 
 
 OPSGENIE_PRIORITIES = {
@@ -161,18 +164,31 @@ OPSGENIE_PRIORITY_MAP = {
     # Maps against string 'emergency'
     "e": OpsgeniePriority.EMERGENCY,
     # Entries to additionally support (so more like Opsgenie's API)
-    "1": OpsgeniePriority.LOW,
-    "2": OpsgeniePriority.MODERATE,
+    "1": OpsgeniePriority.EMERGENCY,
+    "2": OpsgeniePriority.HIGH,
     "3": OpsgeniePriority.NORMAL,
-    "4": OpsgeniePriority.HIGH,
-    "5": OpsgeniePriority.EMERGENCY,
+    "4": OpsgeniePriority.MODERATE,
+    "5": OpsgeniePriority.LOW,
     # Support p-prefix
-    "p1": OpsgeniePriority.LOW,
-    "p2": OpsgeniePriority.MODERATE,
+    "p1": OpsgeniePriority.EMERGENCY,
+    "p2": OpsgeniePriority.HIGH,
     "p3": OpsgeniePriority.NORMAL,
-    "p4": OpsgeniePriority.HIGH,
-    "p5": OpsgeniePriority.EMERGENCY,
+    "p4": OpsgeniePriority.MODERATE,
+    "p5": OpsgeniePriority.LOW,
 }
+
+# Finds each target in a line of text:
+#  - A team (#), schedule (*) or escalation (^) may be a UUID, which is
+#    always complete on its own.
+#  - Their names may contain spaces instead.  A name ends where the next
+#    prefixed target, email address or UUID begins.
+#  - Anything else is a user, which never contains spaces.
+OPSGENIE_TARGETS = re.compile(
+    r"[#*^][0-9a-f-]{36}(?!\S)"
+    r"|[#*^](?:\S| (?![#*^@]\S|\S+@\S|[0-9a-f-]{36}(?!\S)))*"
+    r"|\S+",
+    re.IGNORECASE,
+)
 
 
 class NotifyOpsgenie(NotifyBase):
@@ -266,7 +282,7 @@ class NotifyOpsgenie(NotifyBase):
                 "map_to": "targets",
             },
             "targets": {
-                "name": _("Targets "),
+                "name": _("Targets"),
                 "type": "list:string",
             },
         },
@@ -351,7 +367,7 @@ class NotifyOpsgenie(NotifyBase):
         # API Key (associated with project)
         self.apikey = validate_regex(apikey)
         if not self.apikey:
-            msg = f"An invalid Opsgenie API Key ({apikey}) was specified."
+            msg = "An invalid Opsgenie API Key was specified."
             self.logger.warning(msg)
             raise AppriseImproperlyConfigured(msg)
 
@@ -439,8 +455,16 @@ class NotifyOpsgenie(NotifyBase):
         # Initialize our Targets
         self.targets = []
 
+        # Separate our targets without breaking up names that contain spaces
+        entries = [
+            OPSGENIE_TARGETS.findall(entry)
+            for entry in parse_list(
+                targets, allow_whitespace=False, sort=False
+            )
+        ]
+
         # Sort our targets
-        for target_ in parse_list(targets):
+        for target_ in parse_list(entries, allow_whitespace=False):
             target = target_.strip()
             if len(target) < 2:
                 self.logger.debug(f"Ignoring Opsgenie Entry: {target}")
@@ -540,17 +564,11 @@ class NotifyOpsgenie(NotifyBase):
             #     "requestId": "43a29c5c-3dbf-4fa4-9c26-f4f71023e120"
             # }
 
-            try:
-                # Update our response object
-                content = loads(r.content)
-
-            except (AttributeError, TypeError, ValueError):
-                # ValueError = r.content is Unparsable
-                # TypeError = r.content is None
-                # AttributeError = r is None
-                content = {}
+            # Extract JSON Payload
+            content = requests_json_payload(r)
+            if not content:
                 self.logger.debug(
-                    "Failed to parse OpsGenie JSON response; body: %r",
+                    "No usable JSON in OpsGenie response; body: %r",
                     (r.content or b"")[:2000],
                 )
 
@@ -785,13 +803,11 @@ class NotifyOpsgenie(NotifyBase):
             params["tags"] = ",".join(self.__tags)
 
         # Append our details into our parameters
-        params.update({f"+{k}": v for k, v in self.details.items()})
+        params.update(self.url_kwargs("+", self.details, privacy))
 
         # Append our assignment extra's into our parameters
-        params.update({f":{k.value}": v for k, v in self.mapping.items()})
-
-        # Extend our parameters
-        params.update(self.url_parameters(privacy=privacy, *args, **kwargs))
+        mapping = {k.value: v for k, v in self.mapping.items()}
+        params.update(self.url_kwargs(":", mapping, privacy))
 
         # A map allows us to map our target types so they can be correctly
         # placed back into your URL below. Hence map the 'user' -> '@'
@@ -810,22 +826,19 @@ class NotifyOpsgenie(NotifyBase):
             ]["prefix"],
         }
 
-        return "{schema}://{user}{apikey}/{targets}?{params}".format(
-            schema=self.secure_protocol,
-            user=f"{self.user}@" if self.user else "",
-            apikey=self.pprint(self.apikey, privacy, safe=""),
-            targets="/".join(
-                [
-                    NotifyOpsgenie.quote(
-                        "{}{}".format(
-                            map_[x["type"]],
-                            x.get("id", x.get("name", x.get("username"))),
-                        )
-                    )
-                    for x in self.targets
-                ]
-            ),
-            params=NotifyOpsgenie.urlencode(params, safe=":"),
+        # Return our constructed URL
+        return self.construct_url(
+            user=self.user,
+            host=self.pprint(self.apikey, privacy, quote=False),
+            targets=[
+                "{}{}".format(
+                    map_[x["type"]],
+                    x.get("id", x.get("name", x.get("username"))),
+                )
+                for x in self.targets
+            ],
+            params=params,
+            privacy=privacy,
         )
 
     def __len__(self):
@@ -851,22 +864,17 @@ class NotifyOpsgenie(NotifyBase):
             return results
 
         # The API Key is stored in the hostname
-        results["apikey"] = NotifyOpsgenie.unquote(results["host"])
+        results["apikey"] = results["host"]
 
         # Get our Targets
         results["targets"] = NotifyOpsgenie.split_path(results["fullpath"])
 
         # Add our Meta Detail keys
-        results["details"] = {
-            NotifyBase.unquote(x): NotifyBase.unquote(y)
-            for x, y in results["qsd+"].items()
-        }
+        results["details"] = results["qsd+"]
 
         # Set our priority
         if "priority" in results["qsd"] and len(results["qsd"]["priority"]):
-            results["priority"] = NotifyOpsgenie.unquote(
-                results["qsd"]["priority"]
-            )
+            results["priority"] = results["qsd"]["priority"]
 
         # Get Batch Boolean (if set)
         results["batch"] = parse_bool(
@@ -876,31 +884,23 @@ class NotifyOpsgenie(NotifyBase):
         )
 
         if "apikey" in results["qsd"] and len(results["qsd"]["apikey"]):
-            results["apikey"] = NotifyOpsgenie.unquote(
-                results["qsd"]["apikey"]
-            )
+            results["apikey"] = results["qsd"]["apikey"]
 
         if "tags" in results["qsd"] and len(results["qsd"]["tags"]):
             # Extract our tags
-            results["tags"] = parse_list(
-                NotifyOpsgenie.unquote(results["qsd"]["tags"])
-            )
+            results["tags"] = parse_list(results["qsd"]["tags"])
 
         if "region" in results["qsd"] and len(results["qsd"]["region"]):
             # Extract our region
-            results["region_name"] = NotifyOpsgenie.unquote(
-                results["qsd"]["region"]
-            )
+            results["region_name"] = results["qsd"]["region"]
 
         if "entity" in results["qsd"] and len(results["qsd"]["entity"]):
             # Extract optional entity field
-            results["entity"] = NotifyOpsgenie.unquote(
-                results["qsd"]["entity"]
-            )
+            results["entity"] = results["qsd"]["entity"]
 
         if "alias" in results["qsd"] and len(results["qsd"]["alias"]):
             # Extract optional alias field
-            results["alias"] = NotifyOpsgenie.unquote(results["qsd"]["alias"])
+            results["alias"] = results["qsd"]["alias"]
 
         # Handle 'to' email address
         if "to" in results["qsd"] and len(results["qsd"]["to"]):
@@ -908,14 +908,9 @@ class NotifyOpsgenie(NotifyBase):
 
         # Store our action (if defined)
         if "action" in results["qsd"] and len(results["qsd"]["action"]):
-            results["action"] = NotifyOpsgenie.unquote(
-                results["qsd"]["action"]
-            )
+            results["action"] = results["qsd"]["action"]
 
         # store any custom mapping defined
-        results["mapping"] = {
-            NotifyOpsgenie.unquote(x): NotifyOpsgenie.unquote(y)
-            for x, y in results["qsd:"].items()
-        }
+        results["mapping"] = results["qsd:"]
 
         return results

@@ -32,6 +32,7 @@ import requests
 from ..common import NotifyType
 from ..exception import AppriseImproperlyConfigured
 from ..locale import gettext_lazy as _
+from ..url import PrivacyMode
 from ..utils.parse import validate_regex
 from .base import NotifyBase
 
@@ -170,7 +171,7 @@ class NotifyProwl(NotifyBase):
             apikey, *self.template_tokens["apikey"]["regex"]
         )
         if not self.apikey:
-            msg = f"An invalid Prowl API Key ({apikey}) was specified."
+            msg = "An invalid Prowl API Key was specified."
             self.logger.warning(msg)
             raise AppriseImproperlyConfigured(msg)
 
@@ -180,10 +181,7 @@ class NotifyProwl(NotifyBase):
                 providerkey, *self.template_tokens["providerkey"]["regex"]
             )
             if not self.providerkey:
-                msg = (
-                    "An invalid Prowl Provider Key "
-                    f"({providerkey}) was specified."
-                )
+                msg = "An invalid Prowl Provider Key was specified."
                 self.logger.warning(msg)
                 raise AppriseImproperlyConfigured(msg)
 
@@ -238,9 +236,10 @@ class NotifyProwl(NotifyBase):
                 )
 
                 self.logger.warning(
-                    "Failed to send Prowl notification:{}{}error={}.".format(
-                        status_str, ", " if status_str else "", r.status_code
-                    )
+                    "Failed to send Prowl notification: %s%serror=%s.",
+                    status_str,
+                    ", " if status_str else "",
+                    r.status_code,
                 )
 
                 self.logger.debug(
@@ -285,14 +284,13 @@ class NotifyProwl(NotifyBase):
             ),
         }
 
-        # Extend our parameters
-        params.update(self.url_parameters(privacy=privacy, *args, **kwargs))
-
-        return "{schema}://{apikey}/{providerkey}/?{params}".format(
-            schema=self.secure_protocol,
-            apikey=self.pprint(self.apikey, privacy, safe=""),
-            providerkey=self.pprint(self.providerkey, privacy, safe=""),
-            params=NotifyProwl.urlencode(params),
+        # Return our constructed URL
+        return self.construct_url(
+            host=self.pprint(self.apikey, privacy, quote=False),
+            targets=self.providerkey,
+            target_privacy=PrivacyMode.Outer,
+            params=params,
+            privacy=privacy,
         )
 
     @staticmethod
@@ -305,7 +303,7 @@ class NotifyProwl(NotifyBase):
             return results
 
         # Set the API Key
-        results["apikey"] = NotifyProwl.unquote(results["host"])
+        results["apikey"] = results["host"]
 
         # Optionally try to find the provider key
         with contextlib.suppress(IndexError):
@@ -315,8 +313,6 @@ class NotifyProwl(NotifyBase):
 
         # Set our priority
         if "priority" in results["qsd"] and len(results["qsd"]["priority"]):
-            results["priority"] = NotifyProwl.unquote(
-                results["qsd"]["priority"]
-            )
+            results["priority"] = results["qsd"]["priority"]
 
         return results

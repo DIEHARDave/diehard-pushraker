@@ -28,9 +28,10 @@
 import os
 import re
 
-from ..common import ConfigFormat, ContentIncludeMode
+from ..common import ConfigFormat
 from ..locale import gettext_lazy as _
 from ..utils.disk import path_decode
+from ..utils.parse import url_decode
 from .base import ConfigBase
 
 
@@ -42,9 +43,6 @@ class ConfigFile(ConfigBase):
 
     # The default protocol
     protocol = "file"
-
-    # Configuration file inclusion can only be of the same type
-    allow_cross_includes = ContentIncludeMode.STRICT
 
     def __init__(self, path, **kwargs):
         """Initialize File Object.
@@ -83,7 +81,7 @@ class ConfigFile(ConfigBase):
 
         if self.config_format:
             # A format was enforced; make sure it's passed back with the url
-            params["format"] = self.config_format
+            params["format"] = self.config_format.value
 
         return "file://{path}{params}".format(
             path=self.quote(self.__original_path),
@@ -168,5 +166,5 @@ class ConfigFile(ConfigBase):
         if not match:
             return None
 
-        results["path"] = ConfigFile.unquote(match.group("path"))
+        results["path"] = url_decode(match.group("path"))
         return results

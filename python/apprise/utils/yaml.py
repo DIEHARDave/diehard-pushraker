@@ -25,16 +25,19 @@
 # ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
 # POSSIBILITY OF SUCH DAMAGE.
 
-"""YAML-specific support for template variables.
+"""YAML-specific support for loading configuration and template variables.
 
 PyYAML remains responsible for parsing and constructing configuration data.
-These helpers only inspect the resulting ``urls`` values so template handling
-does not require a custom loader or depend on PyYAML's internal constructors.
+``safe_load()`` only measures the merge keys (``<<``) in a document before
+PyYAML builds it.  The other helpers inspect the resulting ``urls`` values so
+template handling does not require a custom loader.
 """
 
 from collections.abc import Collection
+import sys
 from typing import Any, Optional
 
+from ..exception import AppriseInvalidData
 from .template import (
     TEMPLATE_VAR_RE,
     TemplatePlaceholderMap,
@@ -59,9 +62,73 @@ YAML_EXPANDED_MAX = 100000
 # Maximum nesting allowed after YAML aliases are expanded.
 YAML_DEPTH_MAX = 20
 
+# Maximum characters allowed after YAML aliases are expanded.  A longer
+# configuration is still accepted when its aliases are not the reason.
+YAML_TEXT_MAX = 1000000
 
-def expanded_size(value: Any) -> Optional[tuple[int, int]]:
-    """Return ``(values, depth)`` after aliases expand, or None for a loop.
+# Maximum characters allowed once the text that services share (their URL,
+# the settings beside it and the global tags) is copied to each of them.
+YAML_SHARED_TEXT_MAX = 2000000
+
+# Most digits allowed in a whole number.  Python refuses to turn a longer one
+# into text, and can be told to refuse even shorter ones.  A number written
+# with more digits than this is refused before it is worked out.
+YAML_INT_DIGITS_MAX = 4300
+
+# The tag PyYAML gives a whole number.
+INT_TAG = "tag:yaml.org,2002:int"
+
+# The tag PyYAML gives a ``<<`` merge key.
+MERGE_TAG = "tag:yaml.org,2002:merge"
+
+
+class WrittenNumber(int):
+    """A whole number that remembers how it was written.
+
+    - Settings such as ``retry`` use it like any other number.
+    - Text, such as a recipient, uses ``written`` instead.
+    """
+
+    # The text found in the configuration
+    written = ""
+
+
+def text_size(value: Any) -> int:
+    """Return about how many characters ``value`` takes up as text.
+
+    - Lists and mappings count as 0; what they hold is measured on its own.
+    - AppriseInvalidData is raised for a number too large to become text.
+    """
+    if isinstance(value, (str, bytes)):
+        return len(value)
+
+    if not isinstance(value, int):
+        return 0
+
+    # Every bit is worth about 0.30103 of a digit.  Working it out this way
+    # is quick no matter how large the number is.
+    digits = value.bit_length() * 30103 // 100000 + 1
+
+    # Python's own limit, where it has one (0 turns it off)
+    limit = getattr(sys, "get_int_max_str_digits", lambda: 0)()
+    limit = min(limit or YAML_INT_DIGITS_MAX, YAML_INT_DIGITS_MAX)
+
+    # The estimate can be one digit too high, so a close call is checked
+    # exactly
+    if digits > limit + 1 or (digits > limit and abs(value) >= 10**limit):
+        raise AppriseInvalidData(
+            "Apprise YAML configuration contains a number that is too large."
+        )
+
+    return len(value.written) if isinstance(value, WrittenNumber) else digits
+
+
+def expanded_size(value: Any) -> Optional[tuple[int, int, int]]:
+    """Return ``(values, depth, text)`` after aliases expand.
+
+    - ``text`` is about how many characters the values and keys hold.
+    - None is returned for a loop.
+    - AppriseInvalidData is raised for a number too large to become text.
 
     Each container is measured once, and iterative traversal safely handles
     shared or deeply nested structures.
@@ -85,12 +152,17 @@ def expanded_size(value: Any) -> Optional[tuple[int, int]]:
             measures = [
                 sizes[id(child)]
                 if isinstance(child, (dict, list, tuple, set))
-                else (1, 0)
+                else (1, 0, text_size(child))
                 for child in children
             ]
+
+            # The names in a mapping are repeated by aliases too
+            keys = current if isinstance(current, dict) else ()
             sizes[marker] = (
-                1 + sum(size for size, _ in measures),
-                1 + max((depth for _, depth in measures), default=0),
+                1 + sum(size for size, _, _ in measures),
+                1 + max((depth for _, depth, _ in measures), default=0),
+                sum(text for _, _, text in measures)
+                + sum(text_size(key) for key in keys),
             )
             active.discard(marker)
             continue
@@ -107,7 +179,185 @@ def expanded_size(value: Any) -> Optional[tuple[int, int]]:
         pending.append((current, True))
         pending.extend((child, False) for child in children)
 
-    return sizes.get(id(value), (1, 0))
+    # Anything that is not a list or mapping was never measured above
+    return sizes.get(id(value)) or (1, 0, text_size(value))
+
+
+def merged_size(node: Any) -> Optional[int]:
+    """Return how many entries merge keys (``<<``) make PyYAML copy.
+
+    - A merge key copies every entry of the mapping it names, so a short
+      chain of merges can ask PyYAML to copy millions.
+    - ``node`` is the document's structure before PyYAML builds it.
+    - None is returned when a mapping merges itself or a mapping it is
+      inside of.
+    """
+    # Entries each list or mapping holds once its merges are copied in.
+    sizes = {}
+
+    # Lists and mappings we are currently inside of.
+    active = set()
+
+    # Running total of entries copied by every merge key.
+    total = 0
+
+    # Work through the document without recursion.  Each entry is a node
+    # and whether everything inside it has already been measured.
+    pending = [(node, False)]
+    while pending:
+        current, measured = pending.pop()
+
+        # An empty document is None.  Every other entry is a node.
+        kind = getattr(current, "id", None)
+        if kind not in ("mapping", "sequence"):
+            # Plain values hold nothing to merge.
+            continue
+
+        # Aliases share one node, so its id identifies every copy of it.
+        marker = id(current)
+        if measured:
+            # Everything inside has been measured; add up this one.
+            size = 0
+            if kind == "mapping":
+                for key, value in current.value:
+                    if key.tag != MERGE_TAG:
+                        # An ordinary entry.
+                        size += 1
+                        continue
+
+                    # A merge names one mapping or a list of them.
+                    merged = value.value if value.id == "sequence" else [value]
+                    for entry in merged:
+                        if id(entry) in active:
+                            # It merges a mapping it is inside of, which
+                            # has no size yet.
+                            return None
+
+                        # Every entry of the named mapping is copied in.
+                        copied = sizes.get(id(entry), 0)
+                        size += copied
+                        total += copied
+
+                if total > YAML_EXPANDED_MAX:
+                    # Already too large; no need to measure the rest.
+                    return total
+
+            sizes[marker] = size
+            active.discard(marker)
+            continue
+
+        if marker in sizes or marker in active:
+            # An alias of something already measured, or of a list or
+            # mapping we are inside of.  Building the document handles
+            # (or refuses) those like any other alias.
+            continue
+
+        # Measure everything inside first, then come back to this one.
+        active.add(marker)
+        pending.append((current, True))
+
+        # A mapping holds (key, value) pairs; a list holds its items.
+        children = (
+            [item for pair in current.value for item in pair]
+            if kind == "mapping"
+            else current.value
+        )
+        pending.extend((child, False) for child in children)
+
+    return total
+
+
+def whole_number(loader: Any, node: Any) -> int:
+    """Read a whole number, remembering its text when the two may differ.
+
+    - YAML reads ``0654`` as octal (428) and ``123:45`` as hours and minutes
+      (7425), but either could be a chat ID.
+    - AppriseInvalidData is raised for a number too long to be real.
+    """
+    # A list or mapping can be tagged as a number (!!int) too.  Its value is
+    # not text, and PyYAML refuses it below.
+    text = node.value if isinstance(node.value, str) else ""
+
+    # A sign, and underscores between the digits, do not count
+    if len(text.lstrip("+-").replace("_", "")) > YAML_INT_DIGITS_MAX:
+        # Working out a very long number can take a lot of time
+        raise AppriseInvalidData(
+            "Apprise YAML configuration contains a number that is too large."
+        )
+
+    number = loader.construct_yaml_int(node)
+    if text.startswith("0") or not text.isdigit():
+        # Keep what was written along with the number
+        number = WrittenNumber(number)
+        number.written = text
+
+    return number
+
+
+def safe_load(content: str) -> Any:
+    """Read YAML like ``yaml.safe_load()``, checking merge keys first.
+
+    - AppriseInvalidData is raised when merge keys (``<<``) loop, or copy
+      more than YAML_EXPANDED_MAX entries.
+    - A number such as ``0654`` or ``123:45`` also remembers how it was
+      written; see ``whole_number()``.
+    - Anything else wrong is reported by PyYAML, as ``yaml.safe_load()``
+      would.
+    """
+    # PyYAML is only loaded once YAML is read.
+    import yaml
+
+    loader = yaml.SafeLoader(content)
+
+    # Only this loader is changed; other users of PyYAML are not affected
+    loader.yaml_constructors = {
+        **loader.yaml_constructors,
+        INT_TAG: whole_number,
+    }
+    try:
+        # Read the document's layout first.  Merge keys (<<) copy whole
+        # mappings while PyYAML builds it, so check that cost beforehand.
+        node = loader.get_single_node()
+        merged = merged_size(node)
+        if merged is None:
+            raise AppriseInvalidData(
+                "A merge key (<<) in Apprise YAML configuration refers to"
+                " its own mapping."
+            )
+
+        if merged > YAML_EXPANDED_MAX:
+            raise AppriseInvalidData(
+                "Apprise YAML configuration copies more than"
+                f" {YAML_EXPANDED_MAX} values through its merge keys (<<)."
+            )
+
+        # An empty document has nothing to build.
+        return None if node is None else loader.construct_document(node)
+
+    finally:
+        # Release what the loader is holding.
+        loader.dispose()
+
+
+def written_text(value: Any) -> str:
+    """Return ``value`` as text, the way it was written when that is known."""
+    return value.written if isinstance(value, WrittenNumber) else str(value)
+
+
+def numbers_to_text(value: Any) -> Any:
+    """Return ``value`` with its whole numbers turned into text.
+
+    - Numbers inside of a list are turned into text too.
+    - Anything else, including True and False, is returned as is.
+    """
+    if isinstance(value, (list, tuple, set)):
+        return [numbers_to_text(entry) for entry in value]
+
+    return (
+        written_text(value)
+        if isinstance(value, int) and not isinstance(value, bool)
+        else value
+    )
 
 
 def template_references(value: Any) -> set[str]:

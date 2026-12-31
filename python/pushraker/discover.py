@@ -126,7 +126,7 @@ _LOCAL: Dict[str, bool] = {}
 def local_url(url: str) -> str:
     """A camera address on this machine, by its loopback address (as
     Moonraker's own convert_local does, without the `ss` command it needs,
-    missing on the Creality Hi): http://192.168.0.220/x -> http://127.0.0.1/x.
+    missing on the Creality Hi): http://192.0.2.220/x -> http://127.0.0.1/x.
     Any other address as it is."""
     try:
         p = urllib.parse.urlsplit(url)
