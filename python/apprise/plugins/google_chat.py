@@ -60,6 +60,7 @@ import requests
 
 from ..common import NotifyFormat, NotifyType
 from ..conversion import (
+    COMMONMARK_ESCAPABLE,
     commonmark_emphasis_run,
     commonmark_escape_link_url,
     commonmark_find_backtick_run,
@@ -172,40 +173,28 @@ class NotifyGoogleChat(NotifyBase):
         # Workspace (associated with project)
         self.workspace = validate_regex(workspace)
         if not self.workspace:
-            msg = (
-                "An invalid Google Chat Workspace "
-                f"({workspace}) was specified."
-            )
+            msg = "An invalid Google Chat Workspace was specified."
             self.logger.warning(msg)
             raise AppriseImproperlyConfigured(msg)
 
         # Webhook Key (associated with project)
         self.webhook_key = validate_regex(webhook_key)
         if not self.webhook_key:
-            msg = (
-                "An invalid Google Chat Webhook Key "
-                f"({webhook_key}) was specified."
-            )
+            msg = "An invalid Google Chat Webhook Key was specified."
             self.logger.warning(msg)
             raise AppriseImproperlyConfigured(msg)
 
         # Webhook Token (associated with project)
         self.webhook_token = validate_regex(webhook_token)
         if not self.webhook_token:
-            msg = (
-                "An invalid Google Chat Webhook Token "
-                f"({webhook_token}) was specified."
-            )
+            msg = "An invalid Google Chat Webhook Token was specified."
             self.logger.warning(msg)
             raise AppriseImproperlyConfigured(msg)
 
         if thread_key:
             self.thread_key = validate_regex(thread_key)
             if not self.thread_key:
-                msg = (
-                    "An invalid Google Chat Thread Key "
-                    f"({thread_key}) was specified."
-                )
+                msg = "An invalid Google Chat Thread Key was specified."
                 self.logger.warning(msg)
                 raise AppriseImproperlyConfigured(msg)
         else:
@@ -264,7 +253,12 @@ class NotifyGoogleChat(NotifyBase):
             ch = body[i]
 
             # Decode CommonMark escapes and protect Chat anchor delimiters.
-            if ch == "\\" and i + 1 < n:
+            # Any other backslash (such as in a Windows path) is kept.
+            if (
+                ch == "\\"
+                and i + 1 < n
+                and body[i + 1] in COMMONMARK_ESCAPABLE
+            ):
                 nxt = body[i + 1]
                 if nxt == "<":
                     # "<" starts a Chat anchor; escape it to prevent that.
@@ -569,20 +563,19 @@ class NotifyGoogleChat(NotifyBase):
     def url(self, privacy=False, *args, **kwargs):
         """Returns the URL built dynamically based on specified arguments."""
 
-        # Set our parameters
-        params = self.url_parameters(privacy=privacy, *args, **kwargs)
-
-        return "{schema}://{workspace}/{key}/{token}/{thread}?{params}".format(
-            schema=self.secure_protocol,
-            workspace=self.pprint(self.workspace, privacy, safe=""),
-            key=self.pprint(self.webhook_key, privacy, safe=""),
-            token=self.pprint(self.webhook_token, privacy, safe=""),
-            thread=(
-                ""
-                if not self.thread_key
-                else self.pprint(self.thread_key, privacy, safe="")
-            ),
-            params=NotifyGoogleChat.urlencode(params),
+        # Return our constructed URL
+        return self.construct_url(
+            host=self.pprint(self.workspace, privacy, quote=False),
+            targets=[
+                self.pprint(self.webhook_key, privacy, quote=False),
+                self.pprint(self.webhook_token, privacy, quote=False),
+                *(
+                    []
+                    if not self.thread_key
+                    else [self.pprint(self.thread_key, privacy, quote=False)]
+                ),
+            ],
+            privacy=privacy,
         )
 
     @staticmethod
@@ -600,7 +593,7 @@ class NotifyGoogleChat(NotifyBase):
             return results
 
         # Store our Workspace
-        results["workspace"] = NotifyGoogleChat.unquote(results["host"])
+        results["workspace"] = results["host"]
 
         # Acquire our tokens
         tokens = NotifyGoogleChat.split_path(results["fullpath"])
@@ -616,32 +609,22 @@ class NotifyGoogleChat(NotifyBase):
 
         # Support arguments as overrides (if specified)
         if "workspace" in results["qsd"]:
-            results["workspace"] = NotifyGoogleChat.unquote(
-                results["qsd"]["workspace"]
-            )
+            results["workspace"] = results["qsd"]["workspace"]
 
         if "key" in results["qsd"]:
-            results["webhook_key"] = NotifyGoogleChat.unquote(
-                results["qsd"]["key"]
-            )
+            results["webhook_key"] = results["qsd"]["key"]
 
         if "token" in results["qsd"]:
-            results["webhook_token"] = NotifyGoogleChat.unquote(
-                results["qsd"]["token"]
-            )
+            results["webhook_token"] = results["qsd"]["token"]
 
         if "thread" in results["qsd"]:
-            results["thread_key"] = NotifyGoogleChat.unquote(
-                results["qsd"]["thread"]
-            )
+            results["thread_key"] = results["qsd"]["thread"]
 
         elif "threadkey" in results["qsd"]:
             # Support Google Chat's Thread Key (if set)
             # keys are always made lowercase; so check above is attually
             # testing threadKey successfully as well
-            results["thread_key"] = NotifyGoogleChat.unquote(
-                results["qsd"]["threadkey"]
-            )
+            results["thread_key"] = results["qsd"]["threadkey"]
 
         return results
 

@@ -125,9 +125,7 @@ class NotifyStackfield(NotifyBase):
             token, *self.template_tokens["token"]["regex"]
         )
         if not self.token:
-            msg = (
-                f"An invalid Stackfield webhook token ({token}) was specified."
-            )
+            msg = "An invalid Stackfield webhook token was specified."
             self.logger.warning(msg)
             raise AppriseImproperlyConfigured(msg)
 
@@ -212,15 +210,12 @@ class NotifyStackfield(NotifyBase):
     def url(self, privacy=False, *args, **kwargs):
         """Returns the URL built dynamically based on specified arguments."""
 
-        # Define any URL parameters
-        params = self.url_parameters(privacy=privacy, *args, **kwargs)
-
-        return "{schema}://{token}/?{params}".format(
-            schema=self.secure_protocol,
-            token=self.pprint(
-                self.token, privacy, mode=PrivacyMode.Secret, safe=""
+        # Return our constructed URL
+        return self.construct_url(
+            host=self.pprint(
+                self.token, privacy, mode=PrivacyMode.Secret, quote=False
             ),
-            params=NotifyStackfield.urlencode(params),
+            privacy=privacy,
         )
 
     @staticmethod
@@ -236,12 +231,10 @@ class NotifyStackfield(NotifyBase):
         # Allow the token to be supplied as a query-string argument too,
         # which is convenient when using YAML configuration files
         if "token" in results["qsd"] and results["qsd"]["token"]:
-            results["token"] = NotifyStackfield.unquote(
-                results["qsd"]["token"]
-            )
+            results["token"] = results["qsd"]["token"]
 
         else:
-            results["token"] = NotifyStackfield.unquote(results["host"])
+            results["token"] = results["host"]
 
         return results
 

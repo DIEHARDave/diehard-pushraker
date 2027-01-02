@@ -29,8 +29,9 @@ import asyncio
 from collections.abc import Generator
 import contextlib
 import contextvars
-from datetime import tzinfo
+from datetime import datetime, timezone, tzinfo
 from functools import partial
+import io
 import math
 import re
 import time
@@ -38,6 +39,7 @@ from typing import Any, ClassVar, Optional, TypedDict, Union
 from zoneinfo import ZoneInfo
 
 from ..apprise_attachment import AppriseAttachment
+from ..attachment.memory import AttachMemory
 from ..common import (
     APPRISE_MAX_SERVICE_RETRY,
     APPRISE_MAX_SERVICE_WAIT,
@@ -50,6 +52,7 @@ from ..common import (
     PersistentStoreMode,
 )
 from ..conversion import (
+    commonmark_bullet_start,
     commonmark_repair_chunk,
     convert_between,
     split_dialect_chunk,
@@ -59,7 +62,12 @@ from ..exception import AppriseImproperlyConfigured
 from ..locale import Translatable, gettext_lazy as _
 from ..persistent_store import PersistentStore
 from ..url import URLBase
-from ..utils.format import smart_split
+from ..utils.format import (
+    HTML_ENTITY_MAXLEN,
+    smart_split,
+    text_chunk_end,
+    text_size,
+)
 from ..utils.parse import parse_bool, parse_list
 from ..utils.time import zoneinfo
 
@@ -95,6 +103,13 @@ _delivery_memo: contextvars.ContextVar[Optional[dict[Any, Any]]] = (
     contextvars.ContextVar("apprise_delivery_memo", default=None)
 )
 
+# Lets a service report that it can not send this kind of notification, so the
+# result can say UNSUPPORTED instead of FAILURE. It is unset when a plugin is
+# called directly.
+_delivery_unsupported: contextvars.ContextVar[Optional[list[str]]] = (
+    contextvars.ContextVar("apprise_delivery_unsupported", default=None)
+)
+
 # Identifies the current message piece so split messages are tracked one piece
 # at a time.
 _delivery_index: contextvars.ContextVar[int] = contextvars.ContextVar(
@@ -104,6 +119,39 @@ _delivery_index: contextvars.ContextVar[int] = contextvars.ContextVar(
 # Marks a whole message piece as accepted. A private object is used so it
 # can never match a key a plugin tracks its own targets under.
 _PIECE_DELIVERED = object()
+
+# The file extension and type used when overflow=attach sends text as a file.
+OVERFLOW_ATTACH_TYPES: dict[str, tuple[str, str]] = {
+    NotifyFormat.TEXT.value: (".txt", "text/plain"),
+    NotifyFormat.HTML.value: (".html", "text/html"),
+    NotifyFormat.MARKDOWN.value: (".md", "text/markdown"),
+}
+
+# With overflow=attach, Markdown more than this many times over the service's
+# limit becomes a file without checking if conversion would make it fit.
+OVERFLOW_ATTACH_MAX_RATIO = 10
+
+# Remembers that a service read the file made by overflow=attach, so a retry
+# does not mistake it for one that was ignored.
+_OVERFLOW_FILE_USED = object()
+
+
+class OverflowFile(AttachMemory):
+    """The file made by overflow=attach from text that was too long."""
+
+    # Becomes True once the content is read. A service that reports success
+    # without reading it did not deliver the text.
+    used = False
+
+    def open(self, *args: Any, **kwargs: Any) -> io.BytesIO:
+        """Return a handle to the content and record that it was read."""
+        self.used = True
+        return super().open(*args, **kwargs)
+
+    def base64(self, *args: Any, **kwargs: Any) -> Union[str, bytes]:
+        """Return the encoded content and record that it was read."""
+        self.used = True
+        return super().base64(*args, **kwargs)
 
 
 class NotifyBase(URLBase):
@@ -235,6 +283,12 @@ class NotifyBase(URLBase):
     # if a title can't be used. Titles that are not used but are defined are
     # automatically placed into the body
     title_maxlen = 250
+
+    # Set this to True if the service counts body_maxlen and title_maxlen in
+    # UTF-8 bytes instead of characters. A Cyrillic letter then counts as 2,
+    # a Chinese character as 3 and an emoji as 4 when Apprise splits or
+    # truncates a message, or checks if it fits for overflow=attach.
+    maxlen_in_bytes = False
 
     # Set the maximum line count; if this is set to anything larger then zero
     # the message (prior to it being sent) will be truncated to this number
@@ -928,6 +982,30 @@ class NotifyBase(URLBase):
                 return True
 
             result = send_fn(**kwargs)
+
+            # Find the file made by overflow=attach, if there is one
+            overflow_file = next(
+                (
+                    entry
+                    for entry in kwargs.get("attach") or ()
+                    if isinstance(entry, OverflowFile)
+                ),
+                None,
+            )
+            if overflow_file is not None:
+                if overflow_file.used:
+                    self.remember(_OVERFLOW_FILE_USED, True)
+
+                elif result and not self.recall(_OVERFLOW_FILE_USED):
+                    # Some services only take files in one of their modes, or
+                    # only take images. The text was left out, so this can
+                    # not count as a success.
+                    self._report_unsupported(
+                        f"{self.service_name} did not accept the message as "
+                        "an attachment; its text was not delivered"
+                    )
+                    result = False
+
             if result:
                 # Remember the accepted piece so a retry can skip it.
                 self.mark_delivered(_PIECE_DELIVERED)
@@ -1093,12 +1171,7 @@ class NotifyBase(URLBase):
             # Knowing this, if the plugin itself doesn't support sending
             # attachments, there is nothing further to do here, just move
             # along.
-            msg = (
-                f"{self.service_name} does not support "
-                "attachments; service skipped"
-            )
-            self.logger.warning(msg)
-            raise AppriseImproperlyConfigured(msg)
+            self._attachment_not_supported()
 
         # Handle situations where the title is None
         title = title if title else ""
@@ -1120,27 +1193,90 @@ class NotifyBase(URLBase):
         # Prepare it once for all calls made by this service.
         overflow = self.overflow_mode if overflow is None else overflow
         if attach and len(attach) > 1 and overflow == OverflowMode.TRUNCATE:
-            # Save the first attachment.
-            attach_ = AppriseAttachment(attach[0], asset=self.asset)
+            # Save the first attachment.  It was already checked against
+            # the collection's own asset, so that asset is used again
+            # rather than this service's, which may be stricter.
+            attach_ = AppriseAttachment(attach[0], asset=attach.asset)
         else:
             # Reuse the original attachment collection.
             attach_ = attach
 
+        def size_text(
+            text: str, mode: Union[str, OverflowMode]
+        ) -> list[list[dict[str, str]]]:
+            """Return the title and text sized for the service."""
+            return [
+                self._apply_dialect_overflow(
+                    chunk, mode, body_format, body_passthrough
+                )
+                for chunk in self._apply_overflow(
+                    body=text,
+                    title=title,
+                    overflow=mode,
+                    body_format=body_format,
+                    body_passthrough=body_passthrough,
+                    _payload_precapped=_payload_precapped,
+                )
+            ]
+
         # Apply overflow and dialect resizing to every chunk first so plugins
         # receive the final call count before delivery begins.
-        all_pieces = [
-            self._apply_dialect_overflow(
-                chunk, overflow, body_format, body_passthrough
-            )
-            for chunk in self._apply_overflow(
+        if overflow == OverflowMode.ATTACH:
+            # An attachment can be sent without a body
+            body = body if body else ""
+
+            if _payload_precapped is not _PAYLOAD_PRECAPPED:
+                # The file must respect the source-size cap too
+                title, body = self._enforce_payload_cap(title, body)
+                _payload_precapped = _PAYLOAD_PRECAPPED
+
+            # Prepare the text as the single message it would be sent as
+            message = self._apply_overflow(
                 body=body,
                 title=title,
                 overflow=overflow,
                 body_format=body_format,
                 body_passthrough=body_passthrough,
                 _payload_precapped=_payload_precapped,
+            )[0]
+
+            # Converting text for the service can make it shorter or longer,
+            # so only the result is checked. Markdown far over the limit goes
+            # straight to a file, since converting it can be very slow.
+            fits = (
+                body_format != NotifyFormat.MARKDOWN
+                or self.body_maxlen <= 0
+                or len(message["body"])
+                <= self.body_maxlen * OVERFLOW_ATTACH_MAX_RATIO
             )
-        ]
+            if fits:
+                all_pieces = [
+                    self._apply_dialect_overflow(
+                        message, overflow, body_format, body_passthrough
+                    )
+                ]
+                fits = self._fits_one_message(all_pieces[0][0])
+
+            if not fits:
+                if body:
+                    # Move the text into a file, ahead of the user's
+                    # attachments
+                    attach_ = self._overflow_attachment(
+                        body,
+                        attach_,
+                        None if body_passthrough else body_format,
+                    )
+
+                    # The title is sent along with the file, where characters
+                    # that can not be stored would stop the upload
+                    title = title.encode("utf-8", "replace").decode("utf-8")
+
+                # The title still travels with the message
+                all_pieces = size_text("", OverflowMode.SPLIT)
+
+        else:
+            all_pieces = size_text(body, overflow)
+
         total = sum(len(pieces) for pieces in all_pieces)
 
         # Select one attachment-bearing call before split delivery begins.
@@ -1166,6 +1302,90 @@ class NotifyBase(URLBase):
                     "total": total,
                 }
                 index += 1
+
+    def _fits_one_message(self, message: dict[str, str]) -> bool:
+        """Return True if a prepared message is within the service limits."""
+        body = message["body"]
+
+        # Check our line count
+        if 0 < self.body_max_line_count < body.count("\n") + 1:
+            return False
+
+        size = text_size(body, self.maxlen_in_bytes)
+        if self.overflow_amalgamate_title and message["title"]:
+            # The title takes its share of the same limit, along with what
+            # joins it to the body
+            size += self.overflow_buffer
+            size += text_size(message["title"], self.maxlen_in_bytes)
+
+        return self.body_maxlen <= 0 or size <= self.body_maxlen
+
+    def _report_unsupported(self, reason: str) -> None:
+        """Log ``reason`` and mark this delivery as UNSUPPORTED."""
+        self.logger.warning(reason)
+
+        # Only set while Apprise is collecting results
+        unsupported = _delivery_unsupported.get()
+        if unsupported is not None:
+            unsupported.append(reason)
+
+    def _attachment_not_supported(self) -> None:
+        """Refuse a notification that only an attachment could deliver."""
+        msg = (
+            f"{self.service_name} does not support "
+            "attachments; service skipped"
+        )
+        self._report_unsupported(msg)
+        raise AppriseImproperlyConfigured(msg)
+
+    def _overflow_attachment(
+        self,
+        body: str,
+        attach: Optional[AppriseAttachment] = None,
+        body_format: Optional[Union[str, NotifyFormat]] = None,
+    ) -> AppriseAttachment:
+        """Return ``body`` as a file, followed by any other attachments.
+
+        ``body_format`` sets the file's type; unknown content is plain text.
+        """
+        if not self.attachment_support:
+            # The text can not be delivered as a file
+            self._attachment_not_supported()
+
+        # Match the file's type to the format of its content
+        extension, mimetype = OVERFLOW_ATTACH_TYPES.get(
+            getattr(body_format, "value", body_format),
+            OVERFLOW_ATTACH_TYPES[NotifyFormat.TEXT.value],
+        )
+
+        # Start the name with the local date and time, so many files are easy
+        # to sort and tell apart (such as 20261225143005-message.txt)
+        name = "{:%Y%m%d%H%M%S}-message{}".format(
+            datetime.now(self.tzinfo), extension
+        )
+
+        self.logger.info(
+            "The message is too long for %s; sending it as %s (%s) because "
+            "overflow=attach is set.",
+            self.service_name,
+            name,
+            mimetype,
+        )
+
+        # Characters that can not be stored, such as half of a broken emoji,
+        # are replaced so the rest of the text still goes out
+        content = OverflowFile(
+            content=body.encode("utf-8", "replace"),
+            name=name,
+            mimetype=mimetype,
+            asset=self.asset,
+        )
+
+        # Build a new collection, since other services share the original
+        return AppriseAttachment(
+            [content, *(attach or [])],
+            asset=attach.asset if attach else self.asset,
+        )
 
     def _enforce_payload_cap(self, title: str, body: str) -> tuple[str, str]:
         """Apply the asset's payload_max_size to a title and body.
@@ -1262,18 +1482,33 @@ class NotifyBase(URLBase):
 
         # Enforce line count
         if self.body_max_line_count > 0:
-            lines = re.split(r"\r*\n", body)
-            body = "\r\n".join(lines[0 : self.body_max_line_count])
+            # The (?<!\r) keeps this fast on a long run of \r characters
+            lines = re.split(r"(?<!\r)\r*\n", body)
+            if overflow != OverflowMode.ATTACH:
+                # ATTACH keeps every line so the caller can tell if they fit
+                lines = lines[0 : self.body_max_line_count]
+
+            body = "\r\n".join(lines)
 
         # UPSTREAM mode: do not touch content
         if overflow == OverflowMode.UPSTREAM:
             response.append({"body": body, "title": title})
             return response
 
-        # a value of '2' allows for the \r\n that is applied when amalgamating
+        # ATTACH mode: the caller moves the body to a file if it is too long
+        if overflow == OverflowMode.ATTACH:
+            end = text_chunk_end(
+                title, 0, max(0, self.title_maxlen), self.maxlen_in_bytes
+            )
+            title = title[:end].rstrip()
+            response.append({"body": body, "title": title})
+            return response
+
+        # Without a title there is nothing to join to the body, so the body may
+        # use the whole limit
         overflow_buffer = (
-            max(2, self.overflow_buffer)
-            if (self.title_maxlen == 0 and len(title))
+            0
+            if self.overflow_amalgamate_title and not title
             else self.overflow_buffer
         )
 
@@ -1281,20 +1516,31 @@ class NotifyBase(URLBase):
         # TRUNCATE and SPLIT require sizing logic
         #
 
+        # Every size below is in the unit the service counts in
+        in_bytes = self.maxlen_in_bytes
+
+        # Only SPLIT adds a counter to the title
+        counter_width = (
+            self.overflow_max_display_count_width
+            if overflow == OverflowMode.SPLIT
+            else 0
+        )
+
         # Handle situations where body and title are amalgamated
         title_maxlen = (
             self.title_maxlen
             if not self.overflow_amalgamate_title
             else min(
-                len(title) + self.overflow_max_display_count_width,
+                text_size(title, in_bytes) + counter_width,
                 self.title_maxlen,
                 self.body_maxlen,
             )
         )
 
-        if len(title) > title_maxlen:
+        if text_size(title, in_bytes) > title_maxlen:
             # Truncate our title
-            title = title[:title_maxlen].rstrip()
+            end = text_chunk_end(title, 0, title_maxlen, in_bytes)
+            title = title[:end].rstrip()
 
         # Compute body_maxlen as per legacy logic
         if (
@@ -1316,24 +1562,55 @@ class NotifyBase(URLBase):
             )
 
         # If the body fits, we are done
-        if body_maxlen > 0 and len(body) <= body_maxlen:
+        body_size = text_size(body, in_bytes)
+        if body_maxlen > 0 and body_size <= body_maxlen:
             response.append({"body": body, "title": title})
             return response
 
+        # The size above leaves room for a counter, which is only needed if the
+        # title and body do not fit together
+        if self._fits_one_message({"body": body, "title": title}):
+            response.append({"body": body, "title": title})
+            return response
+
+        # Declared Markdown is repaired wherever it is cut
+        repair = body_format == NotifyFormat.MARKDOWN and not body_passthrough
+
         # TRUNCATE mode: hard truncation (no smart-splitting)
         if overflow == OverflowMode.TRUNCATE:
-            truncated = body[:body_maxlen].lstrip("\r\n\x0b\x0c").rstrip()
-            if body_format == NotifyFormat.MARKDOWN and not body_passthrough:
+            # A service with its own dialect is sized again after conversion
+            resize = type(self).dialect_convert is NotifyBase.dialect_convert
+
+            # Markdown repair may add characters, so cut shorter if it must
+            room = body_maxlen
+            while True:
+                # Find where to cut without dividing a character
+                cut_at = (
+                    text_chunk_end(body, 0, room, in_bytes)
+                    if room > 0
+                    else room
+                )
+                prefix = body[:cut_at].rstrip()
+
                 # An odd run of trailing backslashes means the last one
                 # lost the character it escaped; drop it so it does not
-                # dangle at the end of the message.
-                if (len(truncated) - len(truncated.rstrip("\\"))) % 2:
-                    truncated = truncated[:-1].rstrip()
+                # dangle at the end of the message. The text looked at below
+                # then begins with it, so the character it escapes is not
+                # mistaken for a closing marker.
+                if repair and (len(prefix) - len(prefix.rstrip("\\"))) % 2:
+                    prefix = prefix[:-1].rstrip()
+
+                # Leading spaces stay, since they may be indentation
+                truncated = prefix.lstrip("\r\n\x0b\x0c")
+                if not repair:
+                    break
 
                 # Repair truncated constructs before dialect conversion.
                 # Bounded discarded text can identify a possible closer.
-                lookahead_end = body_maxlen + body_maxlen * 8
-                lookahead = body[body_maxlen:lookahead_end]
+                lookahead_end = cut_at + body_maxlen * 8
+                # Include trimmed whitespace, since a marker that follows it
+                # cannot close emphasis.
+                lookahead = body[len(prefix) : lookahead_end]
                 boundary_next_ch = (
                     body[lookahead_end : lookahead_end + 1] or None
                 )
@@ -1343,6 +1620,14 @@ class NotifyBase(URLBase):
                     next_chunk=lookahead or None,
                     next_chunk_boundary_ch=boundary_next_ch,
                 )
+
+                # Stop once it fits, or when there is nothing left to trim
+                size = text_size(truncated, in_bytes)
+                if not resize or size <= body_maxlen or room <= 1:
+                    break
+
+                room = min(room - 1, room * body_maxlen // size)
+
             response.append({"body": truncated, "title": title})
             return response
 
@@ -1368,7 +1653,9 @@ class NotifyBase(URLBase):
             # Decide whether to show a counter (legacy condition)
             show_counter = (
                 title
-                and len(body) > body_maxlen
+                and body_size > body_maxlen
+                # The room a counter needs must leave some for the text
+                and body_maxlen > overflow_buffer
                 and (
                     (
                         self.overflow_amalgamate_title
@@ -1395,10 +1682,12 @@ class NotifyBase(URLBase):
                 effective_body_maxlen -= overflow_buffer
 
             # Use smart splitting instead of naive slicing
-            chunks = smart_split(
+            chunks = self._split_body(
                 body,
                 effective_body_maxlen,
+                effective_body_maxlen,
                 body_format,
+                repair,
             )
             count = len(chunks)
 
@@ -1413,8 +1702,9 @@ class NotifyBase(URLBase):
                 ):
                     # Truncate title further if needed to make room for counter
                     t_max = title_maxlen - overflow_display_count_width
-                    if len(title) > t_max:
-                        title = title[:t_max]
+                    if text_size(title, in_bytes) > t_max:
+                        end = text_chunk_end(title, 0, t_max, in_bytes)
+                        title = title[:end]
                     template = f" [{{:0{digits}d}}/{{:0{digits}d}}]"
                 else:
                     # Too many messages; fall back to repeated title without
@@ -1426,7 +1716,7 @@ class NotifyBase(URLBase):
                 suffix = template.format(idx, count) if show_counter else ""
                 response.append(
                     {
-                        "body": chunk_body.lstrip("\r\n\x0b\x0c").rstrip(),
+                        "body": chunk_body,
                         "title": f"{title}{suffix}",
                         # Preserve this repeated title if dialect conversion
                         # splits the chunk again.
@@ -1440,71 +1730,129 @@ class NotifyBase(URLBase):
             # (this covers both overflow_display_title_once=True
             #  and the edge case body_maxlen <= 0 with amalgamated title)
             #
-            response = []
-            consumed = 0
-            remainder = body
-
-            if body_maxlen > 0 and body:
-                # First chunk uses body_maxlen (which already accounts for
-                # the title)
-                first_chunks = smart_split(
-                    body,
-                    body_maxlen,
-                    body_format,
-                )
-                first_body = first_chunks[0] if first_chunks else ""
-                consumed = len(first_body)
-                remainder = body[consumed:]
-
-                response.append(
-                    {
-                        "body": first_body.lstrip("\r\n\x0b\x0c").rstrip(),
-                        "title": title,
-                    }
-                )
-
-            else:
-                # body_maxlen <= 0 or no body; send title only, still honouring
-                # body
-                response.append(
-                    {
-                        "body": "",
-                        "title": title,
-                    }
-                )
-                # remainder stays as full body; will be split below
-
+            # First chunk uses body_maxlen (which already accounts for the
+            # title). If body_maxlen <= 0, it sends the title only, and the
+            # body still follows.
+            #
             # Remaining chunks: no title, use the full body_maxlen of the
             # service
-            if remainder:
-                more_chunks = smart_split(
-                    remainder,
-                    self.body_maxlen,
-                    body_format,
-                )
-                for chunk_body in more_chunks:
-                    response.append(
-                        {
-                            "body": chunk_body.lstrip("\r\n\x0b\x0c").rstrip(),
-                            "title": "",
-                        }
-                    )
-
-        if body_format == NotifyFormat.MARKDOWN and not body_passthrough:
-            # Repair chunks before dialect conversion. Raw lookahead classifies
-            # a trailing delimiter against its real neighbor.
-            pending = {}
-            for idx, chunk in enumerate(response):
-                next_body = (
-                    response[idx + 1]["body"]
-                    if idx + 1 < len(response)
-                    else None
-                )
-                chunk["body"], pending = commonmark_repair_chunk(
-                    chunk["body"], pending, next_chunk=next_body
-                )
+            chunks = self._split_body(
+                body, body_maxlen, self.body_maxlen, body_format, repair
+            )
+            response = [
+                {"body": chunk_body, "title": title if idx == 0 else ""}
+                for idx, chunk_body in enumerate(chunks)
+            ]
 
         return response
+
+    def _split_body(
+        self,
+        body: str,
+        first_limit: int,
+        limit: int,
+        body_format: Optional[NotifyFormat],
+        repair: bool,
+    ) -> list[str]:
+        """Split ``body`` into trimmed pieces that are ready to send.
+
+        - ``first_limit`` is the room in the first piece, ``limit`` in the
+          others. The first piece is empty when it has no room.
+        - ``repair`` closes a Markdown style that a cut divides. The style
+          does not continue in the next piece.
+        """
+        in_bytes = self.maxlen_in_bytes
+
+        def tidy(text: str) -> str:
+            """Drop the line breaks and spaces left around a cut."""
+            # Leading spaces stay, since they may be indentation
+            return text.lstrip("\r\n\x0b\x0c").rstrip()
+
+        if first_limit <= 0:
+            # No room for text yet; the other pieces carry all of it
+            return [
+                "",
+                *self._split_body(body, limit, limit, body_format, repair),
+            ]
+
+        if not repair:
+            # Nothing is added to the text, so every cut fits as it is
+            # Only the first piece shares its room with the title
+            texts = smart_split(
+                body, limit, body_format, in_bytes, first_limit
+            )
+            return [tidy(text) for text in texts]
+
+        def cut(start: int, room: int) -> str:
+            """Return the piece of ``body`` that begins at ``start``."""
+            # Splitting never looks further ahead than this
+            end = start + room + max(room, limit) + HTML_ENTITY_MAXLEN + 1
+
+            # The piece after this one has all the room the service allows
+            return smart_split(
+                body[start:end], limit, body_format, in_bytes, room
+            )[0]
+
+        # A service with its own dialect is sized again after its conversion
+        resize = type(self).dialect_convert is NotifyBase.dialect_convert
+
+        pieces: list[str] = []
+        pending: dict[str, Any] = {}
+        # Where a bullet may begin in the next piece
+        bullet_start: int | None = 0
+        start = 0
+        while start < len(body):
+            # The most this piece may hold, and how much text to give it
+            piece_limit = limit if pieces else first_limit
+            room = piece_limit
+
+            if body[start] in "\r\n":
+                # This line break is trimmed, so the piece opens a new line
+                bullet_start = 0
+
+            while True:
+                text = cut(start, room)
+                end = start + len(text)
+
+                # Check closing markers in context, including the whitespace
+                # trimmed from this piece and the character after the next.
+                lookahead_end = end
+                if end < len(body):
+                    lookahead_end += len(cut(end, limit))
+                text = text.rstrip()
+                lookahead = body[start + len(text) : lookahead_end]
+                boundary_next_ch = (
+                    body[lookahead_end : lookahead_end + 1] or None
+                )
+                piece, carried = commonmark_repair_chunk(
+                    tidy(text),
+                    pending,
+                    next_chunk=lookahead or None,
+                    next_chunk_boundary_ch=boundary_next_ch,
+                    bullet_start=bullet_start,
+                )
+
+                # A backslash before trimmed whitespace has nothing left to
+                # escape, so the next piece starts as normal Markdown.
+                if start + len(text) < end:
+                    carried.pop("in_escape", None)
+
+                # Stop once it fits, or when there is nothing left to trim
+                size = text_size(piece, in_bytes)
+                if not resize or size <= piece_limit or room <= 1:
+                    break
+
+                # Repair made it too long; take less text and try again
+                room = min(room - 1, room * piece_limit // size)
+
+            pieces.append(piece)
+            pending = carried
+            bullet_start = commonmark_bullet_start(
+                body, end, start, bullet_start
+            )
+            start = end
+
+        return pieces
 
     def _apply_dialect_overflow(
         self,
@@ -1528,14 +1876,32 @@ class NotifyBase(URLBase):
         def convert_fn(body: str) -> str:
             return self.dialect_convert(body, body_format)
 
+        # A title sharing the body's limit takes some of the room, along with
+        # the line break after it
+        limit = self.body_maxlen
+        if self.overflow_amalgamate_title and chunk["title"]:
+            used = text_size(chunk["title"], self.maxlen_in_bytes)
+            limit -= used + max(2, self.overflow_buffer)
+            if limit <= 0:
+                # The title alone fills the message; size the body by itself
+                limit = self.body_maxlen
+
         if overflow == OverflowMode.SPLIT:
             bodies = split_dialect_chunk(
-                chunk["body"], self.body_maxlen, convert_fn, body_format
+                chunk["body"],
+                limit,
+                convert_fn,
+                body_format,
+                self.maxlen_in_bytes,
             )
         elif overflow == OverflowMode.TRUNCATE:
             bodies = [
                 truncate_dialect_chunk(
-                    chunk["body"], self.body_maxlen, convert_fn, body_format
+                    chunk["body"],
+                    limit,
+                    convert_fn,
+                    body_format,
+                    self.maxlen_in_bytes,
                 )
             ]
         else:
@@ -1617,9 +1983,18 @@ class NotifyBase(URLBase):
         if self.__tzinfo and isinstance(self.__tzinfo, ZoneInfo):
             params["tz"] = self.__tzinfo.key
 
+        elif self.__tzinfo is timezone.utc:
+            # zoneinfo() maps the UTC family (UTC, Z, GMT, ...) to
+            # timezone.utc, which has no key to write back
+            params["tz"] = "UTC"
+
         # Persistent Storage Setting
         if self.persistent_storage != NotifyBase.persistent_storage:
             params["store"] = "yes" if self.persistent_storage else "no"
+
+        # Emoji Setting (only when it differs from the asset default)
+        if self.interpret_emojis != self.asset.interpret_emojis:
+            params["emojis"] = "yes" if self.interpret_emojis else "no"
 
         # Always emit retry=, wait=, and optional= in the URL regardless
         # of whether they hold their zero/False defaults.  Emitting them
@@ -1675,18 +2050,32 @@ class NotifyBase(URLBase):
         Child classes should call this method via ``super()`` and then
         layer their own parameter extraction on top of the returned dict.
 
+        What is returned is already decoded, except for the path:
+          - host, user, password and all of the qsd values can be used as
+            they are. Do not decode them again.
+          - fullpath, path, query and url are still encoded. Use split_path()
+            to get the decoded entries of a path.
+          - Each decoded value is a URLDecodedStr, which is never decoded
+            twice. Changing one, such as with join() or lower(), returns a
+            normal string. If that becomes the host, user, password or
+            fullpath, wrap it in URLDecodedStr() again.
+
         Args:
             url (str): The URL you want to fully parse.
-            verify_host (:obj:`bool`, optional): a flag kept with the parsed
-                 URL which some child classes will later use to verify SSL
-                 keys (if SSL transactions take place).  Unless under very
-                 specific circumstances, it is strongly recomended that
-                 you leave this default value set to True.
+            verify_host (:obj:`bool`, optional): refuse a URL if its host is
+                 not a valid hostname or IP address. Set this to False when
+                 the host holds something else, such as a token. This has
+                 nothing to do with SSL; see ?verify= for that.
 
         Returns:
             A dictionary is returned containing the URL fully parsed if
             successful, otherwise None is returned.
         """
+        if isinstance(url, str):
+            # A # directly after a slash is part of a target, not the end of
+            # the URL
+            url = url.replace("/#", "/%23")
+
         results = URLBase.parse_url(
             url, verify_host=verify_host, plus_to_space=plus_to_space
         )

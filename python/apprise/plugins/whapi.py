@@ -51,7 +51,7 @@
 from __future__ import annotations
 
 from contextlib import suppress
-from json import dumps, loads
+from json import dumps
 import re
 from typing import Any, Optional
 
@@ -60,6 +60,7 @@ import requests
 from ..attachment.base import AttachBase
 from ..common import NotifyFormat, NotifyType
 from ..conversion import (
+    COMMONMARK_ESCAPABLE,
     commonmark_decode_backslash_escapes,
     commonmark_emphasis_run,
     commonmark_find_backtick_run,
@@ -76,6 +77,7 @@ from ..conversion import (
 )
 from ..exception import AppriseImproperlyConfigured
 from ..locale import gettext_lazy as _
+from ..utils.json import requests_json_payload
 from ..utils.parse import (
     is_phone_no,
     parse_bool,
@@ -218,7 +220,7 @@ class NotifyWhapi(NotifyBase):
             token, *self.template_tokens["token"]["regex"]
         )
         if not self.token:
-            msg = f"An invalid Whapi.Cloud Token ({token}) was specified."
+            msg = "An invalid Whapi.Cloud Token was specified."
             self.logger.warning(msg)
             raise AppriseImproperlyConfigured(msg)
 
@@ -336,7 +338,12 @@ class NotifyWhapi(NotifyBase):
             ch = body[i]
 
             # Drop CommonMark escapes because WhatsApp does not use them.
-            if ch == "\\" and i + 1 < n:
+            # Any other backslash (such as in a Windows path) is kept.
+            if (
+                ch == "\\"
+                and i + 1 < n
+                and body[i + 1] in COMMONMARK_ESCAPABLE
+            ):
                 out.append(body[i + 1])
                 i += 2
                 continue
@@ -596,21 +603,14 @@ class NotifyWhapi(NotifyBase):
                 allow_redirects=self.redirects,
             )
 
-            try:
-                content = loads(r.content)
-
-            except (AttributeError, TypeError, ValueError):
-                # The response was not JSON
-                content = {}
+            # Extract JSON Payload
+            content = requests_json_payload(r)
 
             # A successful response looks like:
             # {"sent": true, "message": {"id": "...", ...}}
             #
             # An error response looks like:
             # {"error": {"code": 401, "message": "..."}}
-            if not isinstance(content, dict):
-                content = {}
-
             # Only an explicit "sent": true confirms the delivery
             if (
                 not 200 <= r.status_code < 300
@@ -675,17 +675,12 @@ class NotifyWhapi(NotifyBase):
         if self.preview != self.template_args["preview"]["default"]:
             params["preview"] = "yes" if self.preview else "no"
 
-        # Extend our parameters
-        params.update(self.url_parameters(privacy=privacy, *args, **kwargs))
-
-        return "{schema}://{token}/{targets}?{params}".format(
-            schema=self.secure_protocol,
-            token=self.pprint(self.token, privacy, safe=""),
-            targets="/".join(
-                NotifyWhapi.quote(x, safe="@+")
-                for x in (self.targets + self.invalid_targets)
-            ),
-            params=NotifyWhapi.urlencode(params),
+        # Return our constructed URL
+        return self.construct_url(
+            host=self.pprint(self.token, privacy, quote=False),
+            targets=[*self.targets, *self.invalid_targets],
+            params=params,
+            privacy=privacy,
         )
 
     @staticmethod
@@ -698,14 +693,14 @@ class NotifyWhapi(NotifyBase):
             return results
 
         # The host is our Channel token
-        results["token"] = NotifyWhapi.unquote(results["host"])
+        results["token"] = results["host"]
 
         # Our chat IDs are in the path
         results["targets"] = NotifyWhapi.split_path(results["fullpath"])
 
         # Allow the token to be given as ?token= instead
         if results["qsd"].get("token"):
-            results["token"] = NotifyWhapi.unquote(results["qsd"]["token"])
+            results["token"] = results["qsd"]["token"]
 
         # Link preview toggle
         if "preview" in results["qsd"]:
@@ -713,8 +708,6 @@ class NotifyWhapi(NotifyBase):
 
         # Support ?to= for targets
         if results["qsd"].get("to"):
-            results["targets"] += NotifyWhapi.parse_phone_no(
-                results["qsd"]["to"]
-            )
+            results["targets"] += parse_phone_no(results["qsd"]["to"])
 
         return results

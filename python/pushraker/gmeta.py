@@ -25,6 +25,7 @@ overrides it. Blocking: reads the file's first and last few hundred KB.
 """
 
 from __future__ import annotations
+import math
 import os
 import re
 from typing import Any, Dict, List, Optional
@@ -54,6 +55,25 @@ def numbers(text: str) -> List[float]:
         except ValueError:
             pass
     return out
+
+
+YEARS = 10 * 365 * 86400.
+COUNTS = ("estimated_time", "gcode_start_byte", "gcode_end_byte")
+
+
+def _sane(v: Any, most: float = 1e15) -> bool:
+    return not isinstance(v, (int, float)) or \
+        abs(v) < most and math.isfinite(v)
+
+
+def sane(meta: Dict[str, Any]) -> Dict[str, Any]:
+    """Moonraker's metadata without numbers that can't be: it takes them
+    from the file's comments as they are, and a weight that is infinite or a
+    print of a million years ended the notification that names it."""
+    return {k: v for k, v in meta.items() if _sane(
+        v, YEARS if k == "estimated_time" else 1e15) and not (
+            isinstance(v, list) and not all(map(_sane, v))) and not (
+                k in COUNTS and not isinstance(v, (int, float)))}
 
 
 def _comments(chunk: bytes) -> Dict[str, str]:

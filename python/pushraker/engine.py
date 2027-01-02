@@ -17,13 +17,16 @@ lines written in the template stay.
 
 import ast
 import functools
+import os
 import re
 import sys
+import threading
 import time
 from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence, \
     Set, Tuple
 
 import jinja2
+import jinja2.compiler
 from jinja2 import nodes
 from jinja2.sandbox import SandboxedEnvironment
 from jinja2.utils import Namespace
@@ -312,6 +315,34 @@ def _sized(value: Any) -> Any:
     return value
 
 
+# What one template may make in all (characters and items of every new text
+# and list), and how much the memory in use may grow meanwhile: each of them
+# within MAX_SIZE, and all of them kept, they were gigabytes in seconds
+BUILD_MAX = 20000000
+GROWTH_MAX = 60 * 1024 * 1024
+LINES_LOOK = 16             # template lines between two looks at the memory
+_RUN = threading.local()
+
+
+def _made(value: Any) -> Any:
+    if isinstance(value, (str, list, tuple)) and len(value) >= 200:
+        _RUN.built = getattr(_RUN, "built", 0) + len(value)
+        if _RUN.built > BUILD_MAX:
+            raise _limit(f"a template may build up to {BUILD_MAX // 1000000} "
+                         "million characters and items in all (a loop that "
+                         "adds too much?)")
+    return value
+
+
+def _memory() -> int:
+    """This program's memory, in bytes (0: not known here)."""
+    try:
+        with open("/proc/self/statm", encoding="ascii") as f:
+            return int(f.read().split()[1]) * os.sysconf("SC_PAGE_SIZE")
+    except (OSError, ValueError, IndexError, AttributeError):
+        return 0
+
+
 def _arg(value: Any) -> None:
     if isinstance(value, (int, float)) and not isinstance(value, bool) \
             and abs(value) > MAX_ARG:
@@ -385,6 +416,23 @@ class _Namespace(Namespace):
         super().__setitem__(name, _sized(value))
 
 
+class _CodeGenerator(jinja2.compiler.CodeGenerator):
+    """Jinja's, with slices (t[1:]) and ~ counted: it writes both past the
+    sandbox."""
+
+    def visit_Getitem(self, node: Any, frame: Any) -> None:
+        if not isinstance(node.arg, nodes.Slice):
+            return super().visit_Getitem(node, frame)
+        self.write("environment.made(")
+        super().visit_Getitem(node, frame)
+        self.write(")")
+
+    def visit_Concat(self, node: Any, frame: Any) -> None:
+        self.write("environment.made(")
+        super().visit_Concat(node, frame)
+        self.write(")")
+
+
 class _Sandbox(SandboxedEnvironment):
     """Jinja's sandbox (no _attributes, no unsafe callables, str.format
     checked), with limits on what a template can make: range() up to
@@ -392,7 +440,12 @@ class _Sandbox(SandboxedEnvironment):
     (also as a template adds to them), integers up to MAX_BITS, sizes
     given to what pads or repeats up to MAX_ARG, format widths up to
     MAX_WIDTH. Other numbers passed to a call are free (a timestamp)."""
-    intercepted_binops = frozenset(["**", "*", "%"])
+    intercepted_binops = frozenset(["**", "*", "%", "+"])
+    code_generator_class = _CodeGenerator
+
+    @staticmethod
+    def made(value: Any) -> Any:
+        return _made(_sized(value))
 
     def call_binop(self, context: Any, operator: str, left: Any,
                    right: Any) -> Any:
@@ -417,10 +470,9 @@ class _Sandbox(SandboxedEnvironment):
             if isinstance(a, int) and isinstance(b, int) and \
                     a.bit_length() + b.bit_length() > MAX_BITS:
                 raise _limit("a number is limited to about 1200 digits")
-            return super().call_binop(context, operator, left, right)
         if operator == "%" and isinstance(a, str):
             _format_ok(a)
-        return super().call_binop(context, operator, left, right)
+        return _made(super().call_binop(context, operator, left, right))
 
     def call(__self, __context: Any, __obj: Any, *args: Any,
              **kwargs: Any) -> Any:
@@ -430,7 +482,7 @@ class _Sandbox(SandboxedEnvironment):
         owner = getattr(__obj, "__self__", None)
         if isinstance(owner, (list, dict, set)):
             _sized(owner)       # what a loop adds to it
-        return _sized(out)
+        return _made(_sized(out))
 
     def wrap_str_format(self, value: Any) -> Any:
         """"{:9999}".format(): its widths checked when it's read."""
@@ -604,12 +656,21 @@ class TemplateTimeout(TemplateError):
 
 def _deadline_tracer(deadline: float) -> Callable[..., Any]:
     """A trace function stopping the template's own code (its lines, not
-    the Python it calls) once the deadline passes."""
+    the Python it calls) once the deadline passes, or the memory in use
+    has grown by GROWTH_MAX."""
+    before, lines = _memory(), 0
+
     def line(frame: Any, event: str, _arg: Any) -> Any:
+        nonlocal lines
         if event == "line" and time.monotonic() > deadline:
             raise TemplateTimeout(
                 f"took longer than {RENDER_SECONDS:g} seconds (a loop "
                 "that runs too long?)")
+        lines += 1
+        if before and lines % LINES_LOOK == 0 and \
+                _memory() - before > GROWTH_MAX:
+            raise _limit("the template takes too much memory (a loop that "
+                         "adds too much?)")
         return line
 
     def call(frame: Any, event: str, _arg: Any) -> Any:
@@ -627,6 +688,16 @@ def _own(value: Any) -> Any:
     return value
 
 
+def whole_text(text: str) -> str:
+    """Without the halves of characters that a file name in another encoding
+    leaves (from an old .zip): no message can be made of one."""
+    try:
+        text.encode("utf-8")
+        return text
+    except UnicodeEncodeError:
+        return text.encode("utf-8", "replace").decode("utf-8")
+
+
 def render_vars(text: str, context: Dict[str, Any],
                 seconds: float = RENDER_SECONDS
                 ) -> Tuple[str, Dict[str, Any]]:
@@ -637,6 +708,7 @@ def render_vars(text: str, context: Dict[str, Any],
     # A template can change lists and dicts: its own copy of the values
     ctx = tpl.new_context({k: _own(v) for k, v in context.items()})
     before = sys.gettrace()
+    _RUN.built = 0
     sys.settrace(_deadline_tracer(time.monotonic() + seconds))
     try:
         out: List[str] = []
@@ -664,7 +736,7 @@ def render_vars(text: str, context: Dict[str, Any],
         raise TemplateError(f"{line}{type(e).__name__}: {e}") from None
     finally:
         sys.settrace(before)
-    return text.strip("\n"), {k: ctx.vars[k] for k in ctx.exported_vars
+    return whole_text(text.strip("\n")), {k: ctx.vars[k] for k in ctx.exported_vars
                                if k in ctx.vars}
 
 

@@ -9,7 +9,7 @@ Klipper adds.
 
 The model, in this order:
 1. Klipper's hostname, "Creality <model>-<last 4 hex of the MAC>" ("Creality
-   Hi-78E7"): Creality's default, the model's own name as Creality writes
+   Hi-12AB"): Creality's default, the model's own name as Creality writes
    it, almost always left as it is.
 2. A printer renamed in Creality's UI: Creality's model code in its
    system_config.json (device_info.model_str), looked up in MODEL_CODES
@@ -40,7 +40,7 @@ SYSTEM_CONFIGS = ("/mnt/UDISK/creality/userdata/config/system_config.json",
 # or in a reliable source, with where:
 MODEL_CODES: Dict[str, str] = {
     # The Hi's own system_config.json (model 1013) and its Klipper config
-    # folder F018_CR4NU200360C20, on noon's printer, 2026-11-21
+    # folder F018_CR4NU200360C20, on a tested printer, 2026-11-21
     "F018": "Creality Hi",
 }
 
@@ -50,7 +50,7 @@ MODEL_CODES: Dict[str, str] = {
 # the firmware's own ffmpeg decodes it.
 CAPTURE = "/usr/bin/capture"
 # Creality's own live view (WebRTC): a page at / on port 8000 that plays the
-# camera in a plain browser (the Hi; confirmed by noon, 2026-11-21). The
+# camera in a plain browser (the Hi; confirmed 2026-11-21). The
 # notification's Live Camera link, on the Printer URL's host
 WEBRTC = "/usr/bin/webrtc_local"
 LIVE_STREAM = ":8000/"
@@ -60,7 +60,7 @@ TIMELAPSE = "/mnt/UDISK/timelapse/main_output.h264"
 PRINT_REFER = "/mnt/UDISK/creality/userdata/config/user_print_refer.json"
 # Creality's master-server turns the frames into the timelapse video when a
 # print ends (`ffmpeg -framerate 15 -i main_output.h264 -vcodec copy ...
-# .mp4`; its log, 30 prints on noon's Hi, July-November 2026): 0.4-0.7 s
+# .mp4`; its log, 30 prints on a Hi, July-November 2026): 0.4-0.7 s
 # after "print state = complete", 8-26 s after a cancel (once the cancel
 # macro is done), taking 1.5-6.2 s. No capture burst at the end (its
 # Klipper's END_PRINT burst, virtual_sdcard.check_end_print, is commented
@@ -97,7 +97,7 @@ CAMERA_NAME = "Printer camera"
 # (webrtc_local) and Creality's cloud view read it. pushraker reads one
 # keyframe as one more client and leaves: nothing written anywhere. cam_app
 # sends blocking, so the read never pauses and always ends within
-# STREAM_LIMIT seconds (tested on noon's Hi with the live page playing:
+# STREAM_LIMIT seconds (tested on a Hi with the live page playing:
 # keyframe in 0.07-0.62 s, no frame dropped). It failing (no socket, refused,
 # no keyframe in time): `capture 0`, the fallback, with its own rules.
 H264_UDS = "/var/run/h264_uds"

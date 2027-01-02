@@ -27,13 +27,17 @@
 
 import math
 import re
+import time
 
 import requests
 
-from ..common import ConfigFormat, ContentIncludeMode
+from ..common import ConfigFormat
 from ..locale import gettext_lazy as _
-from ..utils.http import read_bounded_response
-from ..utils.parse import URL_ENCODED_PATH_SAFE_CHARS
+from ..utils.http import (
+    AppriseWatchdogUnavailable,
+    TimedDownload,
+    read_bounded_response,
+)
 from .base import ConfigBase
 
 # Support YAML formats
@@ -66,9 +70,6 @@ class ConfigHTTP(ConfigBase):
     # The idea behind enforcing this kind of restriction is to prevent abuse
     # from queries to services that may be untrusted.
     max_error_buffer_size = 2048
-
-    # Configuration file inclusion can always include this type
-    allow_cross_includes = ContentIncludeMode.ALWAYS
 
     def __init__(self, headers=None, **kwargs):
         """Initialize HTTP Object.
@@ -107,33 +108,19 @@ class ConfigHTTP(ConfigBase):
             "cache": cache,
         }
 
-        # Extend our parameters
-        params.update(self.url_parameters(privacy=privacy, *args, **kwargs))
-
         if self.config_format:
             # A format was enforced; make sure it's passed back with the url
-            params["format"] = self.config_format
+            params["format"] = self.config_format.value
 
         # Append our headers into our args
-        params.update({f"+{k}": v for k, v in self.headers.items()})
+        params.update(self.url_kwargs("+", self.headers, privacy))
 
-        # Determine Authentication
-        auth = self.url_auth(privacy)
-
-        default_port = 443 if self.secure else 80
-        return "{schema}://{auth}{hostname}{port}{fullpath}/?{params}".format(
-            schema=self.secure_protocol if self.secure else self.protocol,
-            auth=auth,
-            hostname=self.quote(self.host, safe=""),
-            port=(
-                ""
-                if self.port is None or self.port == default_port
-                else f":{self.port}"
-            ),
-            fullpath=self.quote(
-                self.fullpath, safe=URL_ENCODED_PATH_SAFE_CHARS
-            ),
-            params=self.urlencode(params),
+        # Return our constructed URL
+        return self.construct_url(
+            # The path is still encoded, and is written as it is
+            fullpath=self.fullpath,
+            params=params,
+            privacy=privacy,
         )
 
     def read(self, **kwargs):
@@ -167,20 +154,42 @@ class ConfigHTTP(ConfigBase):
         # Where our request object will temporarily live.
         r = None
 
+        # A read may run no longer than one service may take (the same
+        # budget an attachment download gets), counted from here; 0 means
+        # no limit
+        timeout = self.asset._service_timeout
+        started = time.monotonic()
+
         # Always call throttle before any remote server i/o is made
         self.throttle()
 
+        # Follow the asset's download rules when it has them; the session
+        # checks every address and redirect, and never uses a proxy.  The
+        # read is cut off once its time is up, at any point and through
+        # every redirect.
+        download = TimedDownload(
+            self.asset.url_filter,
+            timeout,
+            self.request_timeout,
+            started=started,
+        )
+
         try:
             # Make our request
-            with requests.post(
-                url,
-                headers=headers,
-                auth=auth,
-                verify=self.verify_certificate,
-                timeout=self.request_timeout,
-                allow_redirects=self.redirects,
-                stream=True,
-            ) as r:
+            with (
+                download.track(),
+                download.session.post(
+                    url,
+                    headers=headers,
+                    auth=auth,
+                    verify=self.verify_certificate,
+                    # Never wait longer than the time left, whether
+                    # connecting or for the server to answer
+                    timeout=download.request_timeout,
+                    allow_redirects=self.redirects,
+                    stream=True,
+                ) as r,
+            ):
                 # Handle Errors
                 r.raise_for_status()
 
@@ -220,6 +229,11 @@ class ConfigHTTP(ConfigBase):
                     else None
                 )
 
+                if download.expired:
+                    # Cut off part way through, so what we have is
+                    # incomplete
+                    raise requests.Timeout()
+
                 if content is None:
                     self.logger.error(
                         "HTTP config response exceeds maximum buffer length "
@@ -252,14 +266,49 @@ class ConfigHTTP(ConfigBase):
                         self.default_config_format = ConfigFormat.TEXT
 
         except requests.RequestException as e:
-            self.logger.error(
-                "A Connection error occurred retrieving HTTP "
-                f"configuration from {self.host}."
-            )
+            if download.expired:
+                # The time limit cut the connection off
+                self.logger.error(
+                    "HTTP configuration read took longer than %gs: %s",
+                    timeout,
+                    self.url(privacy=True),
+                )
+
+            elif download.refused(e):
+                # The address, one it redirected to, or every address it
+                # resolved to is not allowed
+                self.logger.error(
+                    "HTTP configuration refused by the download address"
+                    " rules: %s",
+                    self.url(privacy=True),
+                )
+
+            else:
+                self.logger.error(
+                    "A Connection error occurred retrieving HTTP "
+                    f"configuration from {self.host}."
+                )
+
             self.logger.debug(f"Socket Exception: {e!s}")
 
             # Return None (signifying a failure)
             return None
+
+        except AppriseWatchdogUnavailable as e:
+            # No thread could be started to keep the time limit, so the
+            # read is not attempted without one
+            self.logger.error(
+                "Could not start the time limit for HTTP configuration: %s",
+                self.url(privacy=True),
+            )
+            self.logger.debug("Thread Exception: %s", str(e))
+
+            # Return None (signifying a failure)
+            return None
+
+        finally:
+            # Close the session we opened
+            download.close()
 
         # Return our response object
         return response

@@ -30,13 +30,15 @@ from typing import Any, Optional, Union
 
 from .asset import AppriseAsset
 from .attachment.base import AttachBase
+from .attachment.file import AttachFile
+from .attachment.http import AttachHTTP
 from .common import ContentLocation
-from .exception import AppriseImproperlyConfigured
+from .exception import AppriseImproperlyConfigured, AppriseInvalidData
 from .logger import logger
 from .manager_attachment import AttachmentManager
 from .url import URLBase
 from .utils.cwe312 import cwe312_loggable
-from .utils.parse import GET_SCHEMA_RE
+from .utils.parse import GET_SCHEMA_RE, is_valid_text
 
 # Grant access to our Notification Manager Singleton
 A_MGR = AttachmentManager()
@@ -56,7 +58,8 @@ class AppriseAttachment:
             ]
         ] = None,
         asset: Optional[AppriseAsset] = None,
-        cache: Union[bool, int] = True,
+        cache: Optional[Union[bool, int]] = None,
+        # Deprecated: use the asset's allow_path and allow_url instead
         location: Optional[Union[str, ContentLocation]] = None,
         **kwargs: Any,
     ) -> None:
@@ -77,26 +80,22 @@ class AppriseAttachment:
         number of seconds the previously retrieved can exist for before it
         should be considered expired.
 
+        Web content is always kept for at least 5 seconds, even with caching
+        turned off, so sending to many services does not fetch it each time.
+
+        A cache value given here is used instead of a ?cache= found in an
+        attachment's URL.
+
         It's also worth nothing that the cache value is only set to elements
         that are not already of subclass AttachBase()
 
-        Optionally set your current ContentLocation in the location argument.
-        This is used to further handle attachments. The rules are as follows:
-          - INACCESSIBLE: You simply have disabled use of the object; no
-                          attachments will be retrieved/handled.
-          - HOSTED:       You are hosting an attachment service for others.
-                          In these circumstances all attachments that are LOCAL
-                          based (such as file://) will not be allowed.
-          - LOCAL:        The least restrictive mode as local files can be
-                          referenced in addition to hosted.
+        ``location``: Deprecated; use the asset's ``allow_path`` and
+        ``allow_url`` lists instead.  HOSTED stops files on this computer
+        from being named as text, and INACCESSIBLE also stops web addresses.
 
-        In all but HOSTED and LOCAL modes, INACCESSIBLE attachment types will
-        continue to be inaccessible.  However if you set this field (location)
-        to None (it's default value) the attachment location category will not
-        be tested in any way (all attachment types will be allowed).
-
-        The location field is also a global option that can be set when
-        initializing the Apprise object.
+        A local file given as text must also pass the asset's ``allow_path``
+        and ``reject_path`` rules.  An attachment object built by the program
+        itself is not checked.
         """
 
         # Initialize our attachment listings
@@ -111,23 +110,26 @@ class AppriseAttachment:
         )
 
         if location:
+            # Deprecated: remove this block with the location argument
+            logger.deprecate(
+                "AppriseAttachment(location=) is deprecated; use"
+                " AppriseAsset(allow_path=) and AppriseAsset(allow_url=)"
+                " instead."
+            )
             try:
-                self.location = (
-                    location
-                    if isinstance(location, ContentLocation)
-                    else ContentLocation(location.lower())
+                # Apply it to our own copy, leaving a shared asset untouched
+                self.asset = self.asset.copy(
+                    **AppriseAsset.location_preset(location)
                 )
 
-            except (AttributeError, ValueError):
+            except AppriseInvalidData:
+                # Not the name of a location
                 err = (
                     f"An invalid Attachment location ({location}) was "
-                    "specified.",
+                    "specified."
                 )
                 logger.warning(err)
                 raise AppriseImproperlyConfigured(err) from None
-        else:
-            # do not set location if no initialization was made for it
-            self.location = None
 
         # Now parse any paths specified
         if paths is not None and not self.add(paths):
@@ -160,6 +162,12 @@ class AppriseAttachment:
         number of seconds the previously retrieved can exist for before it
         should be considered expired.
 
+        Web content is always kept for at least 5 seconds, even with caching
+        turned off, so sending to many services does not fetch it each time.
+
+        A cache value given here is used instead of a ?cache= found in an
+        attachment's URL.
+
         It's also worth nothing that the cache value is only set to elements
         that are not already of subclass AttachBase()
         """
@@ -190,14 +198,6 @@ class AppriseAttachment:
 
         # Iterate over our attachments
         for attachment in attachments:
-            if self.location == ContentLocation.INACCESSIBLE:
-                logger.warning(
-                    "Attachments are disabled; ignoring %s",
-                    cwe312_loggable(attachment, secure_logging),
-                )
-                return_status = False
-                continue
-
             if isinstance(attachment, str):
                 logger.debug(
                     "Loading attachment: %s",
@@ -209,6 +209,36 @@ class AppriseAttachment:
                     attachment, asset=asset, cache=cache
                 )
                 if not isinstance(instance, AttachBase):
+                    return_status = False
+                    continue
+
+                if instance.cache is None:
+                    # Neither the caller nor the URL chose; keep the content
+                    instance.cache = True
+
+                # A file or web address named as text must pass the asset's
+                # allow and reject lists.  An attachment object the program
+                # built itself (such as an upload it saved) is its own, and
+                # is not checked.
+                if isinstance(instance, AttachFile):
+                    # Read from the checked path, whose links are already
+                    # followed
+                    instance.dirty_path = instance.asset.accepted_path(
+                        instance.dirty_path
+                    )
+                    refused = instance.dirty_path is None
+
+                else:
+                    refused = isinstance(
+                        instance, AttachHTTP
+                    ) and not instance.asset.is_accepted_url(attachment)
+
+                if refused:
+                    logger.warning(
+                        "Attachment was refused by the allow and reject"
+                        " lists: %s",
+                        cwe312_loggable(attachment, secure_logging),
+                    )
                     return_status = False
                     continue
 
@@ -229,22 +259,6 @@ class AppriseAttachment:
                 # our entry is of type AttachBase, so just go ahead and point
                 # our instance to it for some post processing below
                 instance = attachment
-
-            # Apply some simple logic if our location flag is set
-            if self.location and (
-                (
-                    self.location == ContentLocation.HOSTED
-                    and instance.location != ContentLocation.HOSTED
-                )
-                or instance.location == ContentLocation.INACCESSIBLE
-            ):
-                logger.warning(
-                    "Attachment was disallowed due to accessibility"
-                    f" restrictions ({self.location}->{instance.location}):"
-                    f" {instance.url(privacy=True)}"
-                )
-                return_status = False
-                continue
 
             # Add the initialized plugin to our attachment list.
             if isinstance(instance, list):
@@ -278,6 +292,11 @@ class AppriseAttachment:
         schema = GET_SCHEMA_RE.match(url)
         if schema is None:
             # Plan B is to assume we're dealing with a file
+            if not is_valid_text(url):
+                # A path like this can not be written as a URL
+                logger.warning("Unparseable file path; it is not valid text.")
+                return None
+
             schema = "file"
             url = f"{schema}://{URLBase.quote(url)}"
 

@@ -27,15 +27,15 @@
 
 from __future__ import annotations
 
-from json import loads
 import re
-from typing import Any, Optional, Union
+from typing import Any, Optional
 
 import requests
 
 from ..common import NotifyType
 from ..exception import AppriseImproperlyConfigured
 from ..locale import gettext_lazy as _
+from ..utils.json import requests_json_payload
 from ..utils.parse import validate_regex
 from .base import NotifyBase
 
@@ -154,18 +154,6 @@ class NotifyServerChan(NotifyBase):
         # Everything else is a ServerChan Turbo key
         return self.notify_url.format(token=token)
 
-    def _redact(self, content: Union[str, bytes]) -> Union[str, bytes]:
-        """Return ``content`` with the SendKey masked."""
-        # The SendKey is part of the API address, so a response or an
-        # error message can quote it back to us
-        masked = self.pprint(self.token, privacy=True, safe="")
-        if isinstance(content, bytes):
-            return content.replace(
-                self.token.encode("utf-8"), masked.encode("utf-8")
-            )
-
-        return content.replace(self.token, masked)
-
     def send(
         self,
         body: str,
@@ -185,7 +173,7 @@ class NotifyServerChan(NotifyBase):
         # Some Debug Logging
         self.logger.debug(
             "ServerChan URL: %s (cert_verify=%r)",
-            self._redact(notify_url),
+            notify_url,
             self.verify_certificate,
         )
         self.logger.debug("ServerChan Payload: %s", payload)
@@ -217,45 +205,30 @@ class NotifyServerChan(NotifyBase):
 
                 self.logger.debug(
                     "Response Details:\r\n%r",
-                    self._redact(r.content or b"")[:2000],
+                    (r.content or b"")[:2000],
                 )
                 return False
 
+            # Extract JSON Payload
+            content = requests_json_payload(r)
+
             # ServerChan3 always answers HTTP 200 and reports a failure
             # through a non-zero code in the reply instead
-            try:
-                content = loads(r.content)
-
-            except (AttributeError, RecursionError, TypeError, ValueError):
-                # ValueError = r.content is unparsable
-                # TypeError  = r.content is None
-                # AttributeError = r is None
-                # RecursionError = r.content is nested too deeply to parse
-                content = {}
-
-            # Anything other than a JSON object has no code to check
-            if not isinstance(content, dict):
-                content = {}
-
+            #
             # Every ServerChan edition replies with a code of 0 on success,
-            # so a reply without one is not a confirmed delivery
+            # so a reply without one is not a confirmed delivery. Python treats
+            # false as 0, so that is ruled out too
             api_code = content.get("code")
-            if api_code != 0:
-                # The service refused the message (e.g. an unknown SendKey)
+            if isinstance(api_code, bool) or api_code != 0:
+                # The service refused the message (e.g. an unknown SendKey).
+                # Its reply may quote the SendKey, so only a number is shown
                 self.logger.warning(
-                    "Failed to send ServerChan notification: code=%s: %s.",
-                    self._redact(str(api_code)),
-                    self._redact(
-                        str(
-                            content.get("error")
-                            or content.get("message")
-                            or "Unknown error"
-                        )
-                    ),
+                    "Failed to send ServerChan notification: code=%s.",
+                    api_code if isinstance(api_code, int) else "unknown",
                 )
                 self.logger.debug(
                     "Response Details:\r\n%r",
-                    self._redact(r.content or b"")[:2000],
+                    (r.content or b"")[:2000],
                 )
                 return False
 
@@ -265,7 +238,7 @@ class NotifyServerChan(NotifyBase):
             self.logger.warning(
                 "A Connection error occured sending ServerChan notification."
             )
-            self.logger.debug("Socket Exception: %s", self._redact(str(e)))
+            self.logger.debug("Socket Exception: %s", str(e))
             return False
 
         return True
@@ -282,13 +255,10 @@ class NotifyServerChan(NotifyBase):
     def url(self, privacy: bool = False, *args: Any, **kwargs: Any) -> str:
         """Returns the URL built dynamically based on specified arguments."""
 
-        # Keep the URL options (verify=, format=, overflow=, ...)
-        params = self.url_parameters(privacy=privacy, *args, **kwargs)
-
-        return "{schema}://{token}/?{params}".format(
-            schema=self.secure_protocol,
-            token=self.pprint(self.token, privacy, safe=""),
-            params=NotifyServerChan.urlencode(params),
+        # Return our constructed URL
+        return self.construct_url(
+            host=self.pprint(self.token, privacy, quote=False),
+            privacy=privacy,
         )
 
     @staticmethod
@@ -303,12 +273,10 @@ class NotifyServerChan(NotifyBase):
         # Read the token from ?token= or the host, keeping its case
         # because ServerChan Max keys are case-sensitive
         if "token" in results["qsd"] and len(results["qsd"]["token"]):
-            results["token"] = NotifyServerChan.unquote(
-                results["qsd"]["token"]
-            )
+            results["token"] = results["qsd"]["token"]
 
         else:
-            results["token"] = NotifyServerChan.unquote(results["host"])
+            results["token"] = results["host"]
 
         # Clear host so url_fields() does not report token twice
         results["host"] = None

@@ -45,7 +45,7 @@ from __future__ import annotations
 
 from json import dumps, loads
 import re
-from typing import Any, Optional, Union
+from typing import Any, Optional
 
 import requests
 
@@ -205,7 +205,7 @@ class NotifyCallMeMCP(NotifyBase):
                 )
                 self.logger.debug(
                     "Response Details:\r\n%r",
-                    self._redact(r.content or b"")[:2000],
+                    (r.content or b"")[:2000],
                 )
                 return False
 
@@ -213,13 +213,13 @@ class NotifyCallMeMCP(NotifyBase):
             self.logger.warning(
                 "A Connection error occurred sending CallMeMCP notification."
             )
-            self.logger.debug("Socket Exception: %s", self._redact(str(e)))
+            self.logger.debug("Socket Exception: %s", str(e))
             return False
 
         try:
             result = loads(r.content)
 
-        except (AttributeError, TypeError, ValueError):
+        except (AttributeError, RecursionError, TypeError, ValueError):
             # The answer was not JSON; treat it as unreadable below
             result = None
 
@@ -237,24 +237,12 @@ class NotifyCallMeMCP(NotifyBase):
             # The server explains why in its notice
             notice = result.get("notice")
             if notice:
-                self.logger.debug(
-                    "CallMeMCP notice: %s", self._redact(str(notice))
-                )
+                self.logger.debug("CallMeMCP notice: %s", notice)
 
             return False
 
         self.logger.info("Sent CallMeMCP notification.")
         return True
-
-    def _redact(self, content: Union[str, bytes]) -> Union[str, bytes]:
-        """Returns the content with the number masked."""
-        masked = self.pprint(self.number, privacy=True, safe="")
-        if isinstance(content, bytes):
-            return content.replace(
-                self.number.encode("utf-8"), masked.encode("utf-8")
-            )
-
-        return content.replace(self.number, masked)
 
     @property
     def url_identifier(self) -> tuple[Any, ...]:
@@ -268,13 +256,10 @@ class NotifyCallMeMCP(NotifyBase):
     def url(self, privacy: bool = False, *args: Any, **kwargs: Any) -> str:
         """Returns the URL built dynamically based on specified arguments."""
 
-        # Our URL parameters
-        params = self.url_parameters(privacy=privacy, *args, **kwargs)
-
-        return "{schema}://{number}/?{params}".format(
-            schema=self.secure_protocol,
-            number=self.pprint(self.number, privacy, safe=""),
-            params=NotifyCallMeMCP.urlencode(params),
+        # Return our constructed URL
+        return self.construct_url(
+            host=self.pprint(self.number, privacy, quote=False),
+            privacy=privacy,
         )
 
     @staticmethod
@@ -288,9 +273,9 @@ class NotifyCallMeMCP(NotifyBase):
 
         # 'to' makes it easier to use yaml configuration
         if "to" in results["qsd"] and results["qsd"]["to"]:
-            results["number"] = NotifyCallMeMCP.unquote(results["qsd"]["to"])
+            results["number"] = results["qsd"]["to"]
 
         else:
-            results["number"] = NotifyCallMeMCP.unquote(results["host"])
+            results["number"] = results["host"]
 
         return results

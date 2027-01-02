@@ -65,7 +65,11 @@ from .dispatch import (
     timeout_result,
 )
 from .emojis import apply_emojis
-from .exception import AppriseImproperlyConfigured, AppriseTemplateError
+from .exception import (
+    AppriseImproperlyConfigured,
+    AppriseInvalidData,
+    AppriseTemplateError,
+)
 from .locale import AppriseLocale
 from .logger import NotifyLogEntry, logger
 from .manager_plugins import NotificationManager
@@ -123,23 +127,66 @@ def decode_escapes(content: str) -> str:
     return ESCAPE_SEQUENCE_RE.sub(_decode, content)
 
 
+# The threads each shared pool may use unless set_pool_size() asks for
+# more.  A send spends nearly all of its time waiting on the network, so
+# this does not follow the number of CPUs: a small machine still gets
+# enough, and a large one (or a container shown the host's CPUs) does not
+# get hundreds.  Threads are only started when there is work for them.
+POOL_SIZE_DEFAULT = 32
+
+# The threads each shared pool may use now
+pool_size = POOL_SIZE_DEFAULT
+
 # Shared pool for service calls. Coordinators use a separate pool so they
 # cannot occupy the workers needed by the service calls they await.
 _shared_executor: Optional[cf.ThreadPoolExecutor] = None
 _shared_executor_lock = threading.Lock()
 
 
+def set_pool_size(count: int) -> None:
+    """Let each shared pool run up to ``count`` calls at once.
+
+    - Use it when a program sends many notifications at the same time,
+      such as a scheduler with many send threads of its own.
+    - Never goes below POOL_SIZE_DEFAULT.
+    - A pool already in use is swapped for a new one.  The old one is never
+      shut down: calls already in it finish, and its threads end once
+      nothing uses it.  So a send starting meanwhile can never fail.
+    """
+    global pool_size, _shared_executor, _coordinator_executor
+
+    # Never fewer threads than the default
+    count = max(POOL_SIZE_DEFAULT, int(count))
+
+    with _shared_executor_lock, _coordinator_executor_lock:
+        if count == pool_size:
+            # Nothing to change
+            return
+
+        pool_size = count
+
+        # The next call makes each pool again at the new size
+        _shared_executor = None
+        _coordinator_executor = None
+
+
 def get_shared_executor() -> cf.ThreadPoolExecutor:
     """Return the shared service worker pool, creating it when first used."""
     global _shared_executor
+    # Read it once, so set_pool_size() clearing it meanwhile can never hand
+    # back None
+    executor = _shared_executor
     # Avoid taking the lock after the pool has already been created.
-    if _shared_executor is None:
+    if executor is None:
         with _shared_executor_lock:
             # Another thread may have created the pool while we waited.
             if _shared_executor is None:
-                _shared_executor = cf.ThreadPoolExecutor()
+                _shared_executor = cf.ThreadPoolExecutor(max_workers=pool_size)
+
+            executor = _shared_executor
+
     # Every notification call reuses this same bounded pool.
-    return _shared_executor
+    return executor
 
 
 # Coordinators dispatch tag chains and synchronous batches from this pool.
@@ -151,14 +198,22 @@ _coordinator_executor_lock = threading.Lock()
 def get_coordinator_executor() -> cf.ThreadPoolExecutor:
     """Return the shared coordinator thread pool, creating it on first use."""
     global _coordinator_executor
+    # Read it once, so set_pool_size() clearing it meanwhile can never hand
+    # back None
+    executor = _coordinator_executor
     # Avoid taking the lock after the pool has already been created.
-    if _coordinator_executor is None:
+    if executor is None:
         with _coordinator_executor_lock:
             # Another thread may have created the pool while we waited.
             if _coordinator_executor is None:
-                _coordinator_executor = cf.ThreadPoolExecutor()
+                _coordinator_executor = cf.ThreadPoolExecutor(
+                    max_workers=pool_size
+                )
+
+            executor = _coordinator_executor
+
     # Keep batch coordination separate from service calls it waits for.
-    return _coordinator_executor
+    return executor
 
 
 def submit_with_context(
@@ -234,6 +289,8 @@ class Apprise:
             ]
         ] = None,
         asset: Optional[AppriseAsset] = None,
+        # Deprecated: use the asset's allow_path and allow_url instead; remove
+        # this argument along with the location property below
         location: Optional[ContentLocation] = None,
         debug: bool = False,
         log_callback: Optional[
@@ -249,10 +306,8 @@ class Apprise:
         are instantiated with ``asset``; when no asset is supplied, a default
         :class:`AppriseAsset` is created and shared with them.
 
-        ``location`` applies an optional :class:`ContentLocation` restriction
-        when attachments are prepared. For example, callers can prevent a
-        remotely sourced request from attaching local content. A value of
-        ``None`` leaves attachment locations unrestricted.
+        ``location``: Deprecated; use the asset's ``allow_path`` and
+        ``allow_url`` lists instead.
 
         ``log_callback`` receives captured entries synchronously as
         ``callback(entry, service)``. ``service`` is the plugin associated with
@@ -275,6 +330,11 @@ class Apprise:
             asset if isinstance(asset, AppriseAsset) else AppriseAsset()
         )
 
+        if location is not None:
+            # Deprecated: remove with the location argument.  The setting is
+            # applied to our own copy of the asset.
+            self.location = location
+
         if services:
             self.add(services)
 
@@ -283,11 +343,6 @@ class Apprise:
 
         # Set our debug flag
         self.debug = debug
-
-        # Store our hosting location for optional strict rule handling
-        # of Attachments.  Setting this to None removes any attachment
-        # restrictions.
-        self.location = location
 
         # Default log_callback for every notify()/async_notify() call made
         # with this instance, unless overridden per-call.
@@ -354,28 +409,23 @@ class Apprise:
             # We already have our result set
             results = url
 
+            if logger.isEnabledFor(logging.TRACE):
+                # Values may hold passwords and recipients, so only their
+                # names are shown unless secure logging is off
+                logger.trace(
+                    "Dictionary unpacked as:%s%s",
+                    os.linesep,
+                    os.linesep.join(
+                        str(k) if asset.secure_logging else f'{k}="{v}"'
+                        for k, v in results.items()
+                    ),
+                )
+
             if results.get("schema") not in N_MGR:
                 # schema is a mandatory dictionary item as it is the only way
                 # we can index into our loaded plugins
                 logger.error('Dictionary does not include a "schema" entry.')
-                logger.trace(
-                    "Invalid dictionary unpacked as:{}{}".format(
-                        os.linesep,
-                        os.linesep.join(
-                            [f'{k}="{v}"' for k, v in results.items()]
-                        ),
-                    )
-                )
                 return None
-
-            logger.trace(
-                "Dictionary unpacked as:{}{}".format(
-                    os.linesep,
-                    os.linesep.join(
-                        [f'{k}="{v}"' for k, v in results.items()]
-                    ),
-                )
-            )
 
         # Otherwise we handle the invalid input specified
         else:
@@ -408,6 +458,10 @@ class Apprise:
                 # URL information
                 plugin = N_MGR[results["schema"]](**results)
 
+                # Refuse a service that can not be written as a URL. The log
+                # entry below may mask the very value that is the problem.
+                plugin.url()
+
                 # Create log entry of loaded URL
                 logger.debug(
                     "Loaded {} URL: {}".format(
@@ -417,8 +471,13 @@ class Apprise:
                 )
 
             except Exception:
-                # CWE-312 (Secure Logging) Handling
-                loggable_url = cwe312_loggable(url, asset.secure_logging)
+                # CWE-312 (Secure Logging) Handling; the values of a dictionary
+                # may be secret, so only its names are shown
+                loggable_url = (
+                    ", ".join(map(str, url))
+                    if asset.secure_logging and isinstance(url, dict)
+                    else cwe312_loggable(url, asset.secure_logging)
+                )
 
                 # the arguments are invalid or can not be used.
                 logger.error(
@@ -1388,9 +1447,7 @@ class Apprise:
 
         # Prepare attachments if required
         if attach is not None and not isinstance(attach, AppriseAttachment):
-            attach = AppriseAttachment(
-                attach, asset=self.asset, location=self.location
-            )
+            attach = AppriseAttachment(attach, asset=self.asset)
 
         # Allow Asset default value
         body_format = (
@@ -2229,7 +2286,6 @@ class Apprise:
             ],
             "locale": self.locale,
             "debug": self.debug,
-            "location": self.location.value if self.location else None,
             "log_level": self._log_level,
         }
 
@@ -2246,17 +2302,62 @@ class Apprise:
         self._log_callback = None
         self._log_level = state.get("log_level")
 
+        # Deprecated: remove once pickles holding a location are no longer
+        # read.  Older releases kept the location beside the asset; it can
+        # only make the asset stricter, so a restriction is never lost.
         location = state.get("location")
-        self.location = (
-            location
-            if isinstance(location, ContentLocation)
-            else ContentLocation(location)
-            if location is not None
-            else None
-        )
+        if location is not None:
+            self.asset = self.asset.copy(
+                **AppriseAsset.location_preset(location)
+            )
 
         for entry in state["urls"]:
             self.add(entry["url"], asset=entry["asset"], tag=entry["tag"])
+
+    # Deprecated: the location property (getter and setter) only remains so
+    # older programs keep working; remove it with Apprise(location=)
+    @property
+    def location(self) -> Optional[ContentLocation]:
+        """Deprecated; return what the asset lets text name."""
+        logger.deprecate(
+            "Apprise.location is deprecated; read AppriseAsset.path_filter"
+            " and AppriseAsset.url_filter instead."
+        )
+
+        # No folder or web address may be named
+        url_filter = self.asset.url_filter
+        if not self.asset.path_filter.allow_rules:
+            return (
+                ContentLocation.INACCESSIBLE
+                if url_filter is not None and not url_filter.allow_rules
+                else ContentLocation.HOSTED
+            )
+
+        # Local files may be named.  Older releases reported this as None,
+        # so "if apprise.location:" keeps meaning "restricted".
+        return None
+
+    @location.setter
+    def location(
+        self, location: Optional[Union[str, ContentLocation]]
+    ) -> None:
+        """Deprecated; use the asset's allow_path and allow_url lists."""
+        logger.deprecate(
+            "Apprise(location=) is deprecated; use AppriseAsset(allow_path=)"
+            " and AppriseAsset(allow_url=) instead."
+        )
+
+        try:
+            # None leaves the asset as it is
+            if location is not None:
+                # Apply it to our own copy, leaving a shared asset untouched
+                self.asset = self.asset.copy(
+                    **AppriseAsset.location_preset(location)
+                )
+
+        except AppriseInvalidData as e:
+            # Report the reason the value was refused
+            raise AppriseImproperlyConfigured(f"Apprise {e}") from None
 
     def __bool__(self) -> bool:
         """Allows the Apprise object to be wrapped in an 'if statement'.

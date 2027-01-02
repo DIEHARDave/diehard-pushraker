@@ -49,7 +49,7 @@ from __future__ import annotations
 
 from json import dumps
 import re
-from typing import Any, Optional, Union
+from typing import Any, Optional
 from uuid import uuid4
 
 import requests
@@ -254,7 +254,7 @@ class NotifyAnypush(NotifyBase):
 
         self.logger.debug(
             "anypush POST URL: %s (cert_verify=%r)",
-            self._redact(url),
+            url,
             self.verify_certificate,
         )
         self.logger.debug("anypush Payload: %s", payload)
@@ -290,7 +290,7 @@ class NotifyAnypush(NotifyBase):
 
                 self.logger.debug(
                     "Response Details:\r\n%r",
-                    self._redact(r.content or b"")[:2000],
+                    (r.content or b"")[:2000],
                 )
 
                 # Mark our failure
@@ -303,23 +303,12 @@ class NotifyAnypush(NotifyBase):
             self.logger.warning(
                 "A Connection error occurred sending anypush notification."
             )
-            # The error names the address it could not reach
-            self.logger.debug("Socket Exception: %s", self._redact(str(e)))
+            self.logger.debug("Socket Exception: %s", str(e))
 
             # Mark our failure
             return False
 
         return True
-
-    def _redact(self, content: Union[str, bytes]) -> Union[str, bytes]:
-        """Returns the content with the channel token masked."""
-        masked = self.pprint(self.token, privacy=True, safe="")
-        if isinstance(content, bytes):
-            return content.replace(
-                self.token.encode("utf-8"), masked.encode("utf-8")
-            )
-
-        return content.replace(self.token, masked)
 
     @property
     def url_identifier(self) -> tuple[Any, ...]:
@@ -342,13 +331,11 @@ class NotifyAnypush(NotifyBase):
         if self.click:
             params["url"] = self.click
 
-        # Extend our parameters
-        params.update(self.url_parameters(privacy=privacy, *args, **kwargs))
-
-        return "{schema}://{token}/?{params}".format(
-            schema=self.secure_protocol,
-            token=self.pprint(self.token, privacy, safe=""),
-            params=NotifyAnypush.urlencode(params),
+        # Return our constructed URL
+        return self.construct_url(
+            host=self.pprint(self.token, privacy, quote=False),
+            params=params,
+            privacy=privacy,
         )
 
     @staticmethod
@@ -362,20 +349,17 @@ class NotifyAnypush(NotifyBase):
 
         # The 'token' makes it easier to use yaml configuration
         if "token" in results["qsd"] and results["qsd"]["token"]:
-            results["token"] = NotifyAnypush.unquote(results["qsd"]["token"])
+            results["token"] = results["qsd"]["token"]
 
         else:
             # Our token is the host
-            results["token"] = NotifyAnypush.unquote(results["host"])
+            results["token"] = results["host"]
 
         # Our priority
         if "priority" in results["qsd"] and results["qsd"]["priority"]:
-            results["priority"] = NotifyAnypush.unquote(
-                results["qsd"]["priority"]
-            )
+            results["priority"] = results["qsd"]["priority"]
 
-        # The address opened when the notification is tapped; it is already
-        # unquoted, and a second pass would change any %-escapes it holds
+        # The address opened when the notification is tapped
         if "url" in results["qsd"] and results["qsd"]["url"]:
             results["click"] = results["qsd"]["url"]
 

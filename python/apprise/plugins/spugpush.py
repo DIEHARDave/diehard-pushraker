@@ -1,4 +1,3 @@
-#
 # BSD 2-Clause License
 #
 # Apprise - Push Notification Library.
@@ -83,7 +82,7 @@ class NotifySpugpush(NotifyBase):
             token, *self.template_tokens["token"]["regex"]
         )
         if not self.token:
-            msg = f"The SpugPush token ({token}) is invalid."
+            msg = "An invalid SpugPush token was specified."
             self.logger.warning(msg)
             raise AppriseImproperlyConfigured(msg)
 
@@ -91,11 +90,13 @@ class NotifySpugpush(NotifyBase):
 
     def url(self, privacy=False, *args, **kwargs):
         """Returns the URL built dynamically based on specified arguments."""
-        params = self.url_parameters(privacy=privacy, *args, **kwargs)
-        return (
-            f"{self.secure_protocol}://"
-            f"{self.pprint(self.token, privacy, mode=PrivacyMode.Secret)}/"
-            f"?{self.urlencode(params)}"
+
+        # Return our constructed URL
+        return self.construct_url(
+            host=self.pprint(
+                self.token, privacy, mode=PrivacyMode.Secret, quote=False
+            ),
+            privacy=privacy,
         )
 
     @property
@@ -151,9 +152,9 @@ class NotifySpugpush(NotifyBase):
             return results
 
         if "token" in results["qsd"] and results["qsd"]["token"]:
-            results["token"] = NotifySpugpush.unquote(results["qsd"]["token"])
+            results["token"] = results["qsd"]["token"]
         else:
-            results["token"] = NotifySpugpush.unquote(results["host"])
+            results["token"] = results["host"]
 
         return results
 

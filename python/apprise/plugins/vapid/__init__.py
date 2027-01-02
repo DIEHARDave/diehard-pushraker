@@ -26,9 +26,10 @@
 # POSSIBILITY OF SUCH DAMAGE.
 
 import contextlib
-from itertools import chain
 from json import dumps
+import re
 import time
+from urllib.parse import urlparse
 
 import requests
 
@@ -38,11 +39,18 @@ from ...common import (
     NotifyType,
     PersistentStoreMode,
 )
-from ...exception import AppriseImproperlyConfigured
+from ...exception import AppriseImproperlyConfigured, AppriseInvalidData
 from ...locale import gettext_lazy as _
+from ...url import PrivacyMode
 from ...utils import pem as _pem
 from ...utils.base64 import base64_urlencode
-from ...utils.parse import is_email, parse_bool, parse_list
+from ...utils.parse import (
+    GET_SCHEMA_RE,
+    is_email,
+    parse_bool,
+    parse_list,
+    url_decode,
+)
 from ..base import NotifyBase
 from . import subscription
 
@@ -88,6 +96,37 @@ VAPID_PUSH_MODES = (
     VapidPushMode.OPERA,
     VapidPushMode.APPLE,
 )
+
+# A browser's public key (p256dh) is 65 bytes written as base64url text.
+# Its first byte is always 0x04, so the text always starts with a B.
+# Both letter cases are spelled out, so only ASCII characters match
+IS_P256DH = re.compile(r"^B[A-Za-z0-9_-]{86}=?$")
+
+# A browser's auth secret is 16 bytes written as base64url text
+IS_AUTH = re.compile(r"^[A-Za-z0-9_-]{22}(==)?$")
+
+# A VAPID private key written as text: its 32-byte secret in base64url
+IS_RAW_KEY = _pem.RAW_PRIVATE_KEY_RE
+
+
+def endpoint_has_path(endpoint: str) -> bool:
+    """Returns True if a push endpoint has a path after its host.
+
+    - The https:// may be left off
+    - Slashes inside a ?query value are not part of the path
+    - One that cannot be read at all (such as an unclosed [ in its host)
+      has no path
+    """
+    try:
+        parsed = urlparse(endpoint)
+        if not parsed.netloc:
+            # Without a scheme, the host would be read as part of the path
+            parsed = urlparse(f"https://{endpoint}")
+
+    except ValueError:
+        return False
+
+    return bool(parsed.path.strip("/"))
 
 
 class NotifyVapid(NotifyBase):
@@ -152,6 +191,11 @@ class NotifyVapid(NotifyBase):
     templates = (
         "{schema}://{subscriber}",
         "{schema}://{subscriber}/{targets}",
+        # One browser subscription written into the URL itself
+        "{schema}://{subscriber}/{p256dh}/{auth}/{endpoint}",
+        "{schema}://{subscriber}/{p256dh}/{auth}/{endpoint}/{key}",
+        "{schema}://{subscriber}/{label}/{p256dh}/{auth}/{endpoint}",
+        "{schema}://{subscriber}/{label}/{p256dh}/{auth}/{endpoint}/{key}",
     )
 
     # Define our template tokens
@@ -167,6 +211,33 @@ class NotifyVapid(NotifyBase):
             "targets": {
                 "name": _("Targets"),
                 "type": "list:string",
+            },
+            "label": {
+                "name": _("Label"),
+                "type": "string",
+            },
+            "p256dh": {
+                "name": _("Browser Public Key"),
+                "type": "string",
+                "private": True,
+                "regex": (IS_P256DH.pattern, ""),
+            },
+            "auth": {
+                "name": _("Browser Auth Secret"),
+                "type": "string",
+                "private": True,
+                "regex": (IS_AUTH.pattern, ""),
+            },
+            "endpoint": {
+                "name": _("Endpoint"),
+                "type": "string",
+                "private": True,
+            },
+            "key": {
+                "name": _("VAPID Private Key"),
+                "type": "string",
+                "private": True,
+                "regex": (IS_RAW_KEY.pattern, ""),
             },
         },
     )
@@ -186,7 +257,7 @@ class NotifyVapid(NotifyBase):
             # 0 (Zero) - message will be delivered only if the device is
             # reacheable
             "ttl": {
-                "name": _("ttl"),
+                "name": _("Time To Live (seconds)"),
                 "type": "int",
                 "default": 0,
                 "min": 0,
@@ -197,6 +268,21 @@ class NotifyVapid(NotifyBase):
             },
             "from": {
                 "alias_of": "subscriber",
+            },
+            "label": {
+                "alias_of": "label",
+            },
+            "p256dh": {
+                "alias_of": "p256dh",
+            },
+            "auth": {
+                "alias_of": "auth",
+            },
+            "endpoint": {
+                "alias_of": "endpoint",
+            },
+            "key": {
+                "alias_of": "key",
             },
             "keyfile": {
                 # A Private Keyfile is required to sign header
@@ -228,10 +314,25 @@ class NotifyVapid(NotifyBase):
         subfile=None,
         include_image=None,
         ttl=None,
+        label=None,
+        p256dh=None,
+        auth=None,
+        endpoint=None,
+        key=None,
         **kwargs,
     ):
         """Initialize Vapid Messaging."""
         super().__init__(**kwargs)
+
+        # The VAPID private key when it is given as text
+        self.key = None
+
+        # A name logged for the subscription given on the URL, in place of
+        # its endpoint (which is best kept private)
+        self.label = None
+
+        # The one browser subscription given on the URL, if any
+        self.inline = None
 
         # Path to our Private Key file
         self.keyfile = None
@@ -273,7 +374,7 @@ class NotifyVapid(NotifyBase):
 
         result = is_email(subscriber)
         if not result:
-            msg = f"An invalid Vapid Subscriber({subscriber}) was specified."
+            msg = "An invalid Vapid Subscriber was specified."
             self.logger.warning(msg)
             raise AppriseImproperlyConfigured(msg)
         self.subscriber = result["full_email"]
@@ -296,21 +397,108 @@ class NotifyVapid(NotifyBase):
             self.logger.warning(msg)
             raise AppriseImproperlyConfigured(msg) from None
 
-        # Our Private keyfile
-        self.keyfile = keyfile
-
-        # Keep explicit paths in generated URLs, but omit internal storage.
-        self.subfile_specified = subfile is not None
-
-        # Prepare our PEM Object
-        self.pem = _pem.ApprisePEMController(self.store.path, asset=self.asset)
-
-        # Memory-only setups have no storage directory
+        # Memory-only setups have no storage directory, so no key or
+        # subscription file is written or read there; a key= or keyfile=
+        # still works
         store_path = (
             None
             if self.store.mode == PersistentStoreMode.MEMORY
             else self.store.path
         )
+
+        # Prepare our PEM Object
+        self.pem = _pem.ApprisePEMController(store_path, asset=self.asset)
+
+        if key:
+            if keyfile:
+                self.logger.warning(
+                    "Vapid keyfile= is ignored because a key was given"
+                )
+                keyfile = None
+
+            if not self.pem.load_private_key_raw(key):
+                msg = "The Vapid private key specified is invalid."
+                self.logger.warning(msg)
+                raise AppriseImproperlyConfigured(msg)
+
+            self.key = key.strip()
+
+        # Our Private keyfile
+        self.keyfile = keyfile
+
+        # A subscription can be given directly instead of from a file
+        inline = {"p256dh": p256dh, "auth": auth, "endpoint": endpoint}
+        if any(inline.values()):
+            missing = [name for name, value in inline.items() if not value]
+            if missing:
+                msg = "The Vapid subscription is missing its {}.".format(
+                    ", ".join(missing)
+                )
+                self.logger.warning(msg)
+                raise AppriseImproperlyConfigured(msg)
+
+            endpoint = str(endpoint).strip()
+            if not GET_SCHEMA_RE.match(endpoint):
+                # The https:// may be left off; Web Push always uses it.
+                # Only the start is checked, since a ?query value may hold
+                # a URL of its own
+                endpoint = f"https://{endpoint}"
+
+            try:
+                # Both keys must be written exactly as a browser gives them.
+                # The decoder quietly skips characters it does not know, and
+                # anything else would not read back from the URL as keys
+                if not (
+                    isinstance(p256dh, str)
+                    and IS_P256DH.fullmatch(p256dh)
+                    and isinstance(auth, str)
+                    and IS_AUTH.fullmatch(auth)
+                ):
+                    # allow the except below to handle this common response
+                    raise AppriseInvalidData("Malformed subscription keys")
+
+                if not endpoint_has_path(endpoint):
+                    # Every push endpoint has a path after its host. One
+                    # without would take in the key written after it when
+                    # the URL is read back
+                    raise AppriseInvalidData("Endpoint has no path")
+
+                self.inline = subscription.WebPushSubscription(
+                    {
+                        "endpoint": endpoint,
+                        "keys": {"p256dh": p256dh, "auth": auth},
+                    }
+                )
+
+            except AppriseInvalidData:
+                msg = "The Vapid subscription specified is invalid."
+                self.logger.warning(msg)
+                raise AppriseImproperlyConfigured(msg) from None
+
+            if targets or subfile:
+                self.logger.warning(
+                    "Vapid targets and subfile= are ignored because a "
+                    "subscription was given"
+                )
+
+            if isinstance(label, str) and label.strip():
+                self.label = label.strip()
+
+            # Held in memory only; there is no file to read or tidy
+            self.subscriptions = subscription.WebPushSubscriptionManager(
+                asset=self.asset
+            )
+
+            # The label, or else the subscriber, names it in the logs
+            self.targets = [self.label or self.subscriber]
+            self.subscriptions[self.targets[0]] = self.inline
+
+            # There is no subscription file to write into the URL
+            self.subfile_specified = False
+            return
+
+        # Keep explicit paths in generated URLs, but omit internal storage.
+        self.subfile_specified = subfile is not None
 
         # Use the storage directory unless the user supplied a file
         self.subscriptions = subscription.WebPushSubscriptionManager(
@@ -376,9 +564,26 @@ class NotifyVapid(NotifyBase):
             self.logger.warning("Vapid could not load subscriptions")
             return False
 
-        if not self.pem.private_key(autogen=False, autodetect=False):
+        private_key = self.pem.private_key(autogen=False, autodetect=False)
+        if not private_key:
             self.logger.warning(
                 "No Vapid/WebPush (PEM) Private Key file could be loaded."
+            )
+            return False
+
+        # Always installed here; without it this plugin is disabled
+        from cryptography.hazmat.primitives.asymmetric import ec
+
+        if not (
+            isinstance(private_key, ec.EllipticCurvePrivateKey)
+            and isinstance(private_key.curve, ec.SECP256R1)
+        ):
+            # Web Push only accepts P-256 keys (RFC 8292). Any other kind
+            # (such as RSA or P-384) can load from a keyfile, but could
+            # never sign a message the push service would accept
+            self.logger.warning(
+                "The Vapid/WebPush private key is not a P-256 (prime256v1) "
+                "key."
             )
             return False
 
@@ -599,41 +804,69 @@ class NotifyVapid(NotifyBase):
             # Include our keyfile if specified
             params["keyfile"] = self.keyfile
 
+        if self.key and not self.inline:
+            # A key given as text is kept, so a rebuilt URL signs with the
+            # same key. A subscription in the URL writes it in the path below
+            params["key"] = NotifyVapid.pprint(
+                self.key, privacy, mode=PrivacyMode.Secret, safe=""
+            )
+
         if self.subfile and self.subfile_specified:
             # Keep an explicit path, but omit machine-specific internal paths.
             params["subfile"] = self.subfile
 
-        # Extend our parameters
-        params.update(self.url_parameters(privacy=privacy, *args, **kwargs))
+        # Our subscriber's address is where the user and host are
+        user, _, domain = self.subscriber.rpartition("@")
 
-        # The subscriber is left out when it is the only target, since a
-        # URL with no targets notifies the subscriber anyway. Not when some
-        # were refused: those are written below, and alone they would read
-        # back as nobody instead of the subscriber
-        targets = (
-            self.targets
-            if not (
-                len(self.targets) == 1
+        if self.inline:
+            targets = [
+                self.label,
+                self.pprint(
+                    self.inline.p256dh,
+                    privacy,
+                    mode=PrivacyMode.Secret,
+                    quote=False,
+                ),
+                self.pprint(
+                    self.inline.auth,
+                    privacy,
+                    mode=PrivacyMode.Secret,
+                    quote=False,
+                ),
+                # The endpoint is always written as one encoded part, so one
+                # holding its own ?query (such as Edge's) reads back whole
+                self.pprint(self.inline.endpoint, privacy, quote=False),
+            ]
+            if self.key:
+                targets.append(
+                    self.pprint(
+                        self.key,
+                        privacy,
+                        mode=PrivacyMode.Secret,
+                        quote=False,
+                    )
+                )
+
+        else:
+            # The subscriber is left out when it is the only target, since a
+            # URL with no targets notifies the subscriber anyway. Not when some
+            # were refused: those are written below, and alone they would read
+            # back as nobody instead of the subscriber
+            targets = (
+                []
+                if len(self.targets) == 1
                 and self.targets[0].lower() == self.subscriber.lower()
                 and not self._invalid_targets
+                else [*map(str, self.targets), *self._invalid_targets]
             )
-            else []
-        )
-        return "{schema}://{subscriber}/{targets}?{params}".format(
-            schema=self.secure_protocol,
-            subscriber=NotifyVapid.quote(self.subscriber, safe="@"),
-            targets="/".join(
-                chain(
-                    # Each target is quoted as one path segment, so a name
-                    # such as team/red is not read back as team and red
-                    [NotifyVapid.quote(str(t), safe="@") for t in targets],
-                    [
-                        NotifyVapid.quote(x, safe="@")
-                        for x in self._invalid_targets
-                    ],
-                )
-            ),
-            params=NotifyVapid.urlencode(params),
+
+        # Return our constructed URL
+        return self.construct_url(
+            user=user,
+            host=domain,
+            targets=targets,
+            params=params,
+            privacy=privacy,
         )
 
     def __len__(self):
@@ -653,28 +886,88 @@ class NotifyVapid(NotifyBase):
         # Prepare our targets
         results["targets"] = []
         if "from" in results["qsd"] and len(results["qsd"]["from"]):
-            results["subscriber"] = NotifyVapid.unquote(results["qsd"]["from"])
+            results["subscriber"] = results["qsd"]["from"]
 
             if results["user"] and results["host"]:
                 # whatever is left on the URL goes
                 results["targets"].append(
                     "{}@{}".format(
-                        NotifyVapid.unquote(results["user"]),
-                        NotifyVapid.unquote(results["host"]),
+                        results["user"] or "",
+                        results["host"],
                     )
                 )
 
             elif results["host"]:
-                results["targets"].append(NotifyVapid.unquote(results["host"]))
+                results["targets"].append(results["host"])
 
         else:
             # Acquire our subscriber information
             results["subscriber"] = "{}@{}".format(
-                NotifyVapid.unquote(results["user"]),
-                NotifyVapid.unquote(results["host"]),
+                results["user"] or "",
+                results["host"],
             )
 
         results["targets"].extend(NotifyVapid.split_path(results["fullpath"]))
+
+        # A browser subscription may be written into the path. It is read
+        # from both ends: an optional label, the p256dh and the auth from
+        # the front, the private key from the back, and whatever is left
+        # over is the endpoint (its own slashes split it up). It is only
+        # read this way when a p256dh and an auth secret sit side by side
+        # with something after them, so ordinary target names keep working
+        entries = results["targets"]
+        start = next(
+            (
+                index
+                for index in range(min(2, len(entries) - 2))
+                if IS_P256DH.match(entries[index])
+                and IS_AUTH.match(entries[index + 1])
+            ),
+            None,
+        )
+        if start is not None:
+            if start:
+                results["label"] = entries[0]
+
+            results["p256dh"] = entries[start]
+            results["auth"] = entries[start + 1]
+            rest = entries[start + 2 :]
+
+            if rest[0].lower() == "https:":
+                # A pasted https:// becomes an entry of its own
+                rest = rest[1:]
+
+            # The private key may follow the endpoint. A key here is taken
+            # out even when ?key= is also given, so the one it replaces is
+            # never sent along as part of the endpoint
+            endpoint = rest[:-1]
+            if len(endpoint) == 1 and endpoint_has_path(endpoint[0]):
+                # An encoded endpoint is one entry with its slashes inside
+                # it, so the entry after it can only be the key. It is
+                # checked like any other key, so a mistyped one is refused
+                # instead of being sent to the push service
+                results["key"] = rest.pop()
+
+            elif len(endpoint) > 1 and IS_RAW_KEY.match(rest[-1]):
+                # An endpoint written as-is is split on its slashes, so its
+                # last entry is only the key when it is shaped like one. A
+                # host alone is never a whole endpoint, so one like
+                # web.push.apple.com/{token} keeps its token even when the
+                # token happens to look like a key
+                results["key"] = rest.pop()
+
+            results["endpoint"] = "/".join(rest)
+            results["targets"] = []
+
+        # The query string wins over the path; its values are already
+        # decoded, so an endpoint's own %XX escapes are kept as given
+        for name in ("label", "p256dh", "auth", "endpoint"):
+            if results["qsd"].get(name):
+                results[name] = results["qsd"][name]
+
+        # Our signing key; url() writes this one encoded twice
+        if results["qsd"].get("key"):
+            results["key"] = url_decode(results["qsd"]["key"], normalize=True)
 
         # Get our mode
         results["mode"] = results["qsd"].get("mode")
@@ -688,19 +981,19 @@ class NotifyVapid(NotifyBase):
 
         # The 'to' makes it easier to use yaml configuration
         if "to" in results["qsd"] and len(results["qsd"]["to"]):
-            results["targets"] += NotifyVapid.parse_list(results["qsd"]["to"])
+            results["targets"] += parse_list(results["qsd"]["to"])
 
         # Our Private Keyfile (PEM)
         if "keyfile" in results["qsd"] and results["qsd"]["keyfile"]:
-            results["keyfile"] = NotifyVapid.unquote(results["qsd"]["keyfile"])
+            results["keyfile"] = results["qsd"]["keyfile"]
 
         # Our Subscription File (JSON)
         if "subfile" in results["qsd"] and results["qsd"]["subfile"]:
-            results["subfile"] = NotifyVapid.unquote(results["qsd"]["subfile"])
+            results["subfile"] = results["qsd"]["subfile"]
 
         # Support the 'ttl' variable
         if "ttl" in results["qsd"] and len(results["qsd"]["ttl"]):
-            results["ttl"] = NotifyVapid.unquote(results["qsd"]["ttl"])
+            results["ttl"] = results["qsd"]["ttl"]
 
         return results
 

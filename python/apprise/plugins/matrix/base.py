@@ -37,6 +37,7 @@
 #
 import contextlib
 from json import dumps, loads
+import os
 import re
 import threading
 from time import monotonic, time
@@ -54,8 +55,8 @@ from ...common import (
 from ...conversion import html_to_text, markdown_to_html
 from ...exception import AppriseImproperlyConfigured, ApprisePluginException
 from ...locale import gettext_lazy as _
-from ...url import PrivacyMode
 from ...utils.http import is_secure_http_url, read_bounded_response
+from ...utils.json import requests_json_payload
 from ...utils.parse import (
     is_hostname,
     parse_bool,
@@ -242,6 +243,15 @@ class NotifyMatrix(NotifyBase):
     # The number of micro seconds to wait if we get a 429 error code and
     # the server doesn't remind us how long we should wait for
     default_wait_ms = 1000
+
+    # The longest we'll wait when the server asks us to slow down.  Servers
+    # can ask for several minutes between logins, but one that asks for more
+    # than this must not be able to tie us up.
+    max_wait_ms = 600000
+
+    # Logging out happens while we're being cleaned up, so whoever used us is
+    # held up by it.  Give up on it once we've waited this long.
+    logout_retry_wait_sec = 5.0
 
     # Our default is to no not use persistent storage beyond in-memory
     # reference
@@ -446,11 +456,15 @@ class NotifyMatrix(NotifyBase):
         # Our device ID assigned by the Matrix server during login
         self.device_id = None
 
-        # This gets incremented for each request made against the v3 API
-        self.transaction_id = 0
-
         # Lazy-initialized E2EE account (MatrixOlmAccount or None)
         self._e2ee_account = None
+
+        # MegOLM sessions only this process knows about, used when the shared
+        # one can't be used safely (see _e2ee_encrypt).  Kept in memory only,
+        # as (process ID, lock, {room: session}).  The lock lets one thread at
+        # a time take an index; the process ID stops a forked child from
+        # carrying on from its parent's sessions.
+        self._e2ee_own = (os.getpid(), threading.Lock(), {})
 
         # Place an image inline with the message body
         self.include_image = (
@@ -546,10 +560,7 @@ class NotifyMatrix(NotifyBase):
                 self.password, r"^[a-z0-9]{64}$", "i"
             )
             if not self.access_token:
-                msg = (
-                    "An invalid T2Bot/Matrix Webhook ID "
-                    f"({self.password}) was specified."
-                )
+                msg = "An invalid T2Bot/Matrix Webhook ID was specified."
                 self.logger.warning(msg)
                 raise AppriseImproperlyConfigured(msg)
 
@@ -592,15 +603,7 @@ class NotifyMatrix(NotifyBase):
             # Older cache entries may have user_id/access_token persisted
             # without home_server. Recover it from @user:homeserver so room
             # aliases do not degrade into '#room:None'.
-            if not self.home_server and self.user_id:
-                parts = self.user_id.split(":", 1)
-                if len(parts) == 2:
-                    self.home_server = parts[1]
-
-        # This gets incremented for each request made against the v3 API
-        self.transaction_id = (
-            0 if not self.access_token else self.store.get("transaction_id", 0)
-        )
+            self._resolve_home_server()
 
         # Restore E2EE account from store if available
         if self.e2ee and MATRIX_E2EE_SUPPORT:
@@ -1049,7 +1052,6 @@ class NotifyMatrix(NotifyBase):
 
         if self.access_token is None and self.password and not self.user:
             self.access_token = self.password
-            self.transaction_id = uuid.uuid4()
 
         if (
             self.access_token is None
@@ -1161,6 +1163,7 @@ class NotifyMatrix(NotifyBase):
                         notify_type,
                         body_format,
                         body_passthrough,
+                        txn_key=message_key,
                     ):
                         # Mark our failure
                         has_error = True
@@ -1188,7 +1191,10 @@ class NotifyMatrix(NotifyBase):
                             target_error = True
                             break
                         if not self._e2ee_send_attachment(
-                            attachment, room_id, session
+                            attachment,
+                            room_id,
+                            session,
+                            txn_key=attachment_key,
                         ):
                             has_error = True
                             target_error = True
@@ -1217,9 +1223,10 @@ class NotifyMatrix(NotifyBase):
             )
 
             # Always use PUT with a transaction ID
-            # (spec-compliant since 2015)
-            path = "/rooms/{}/send/m.room.message/{}".format(
-                NotifyMatrix.quote(room_id), self.transaction_id
+            # (spec-compliant since 2015).  Each event appends its own
+            # ID, which only a retry of that same event sends again.
+            path = "/rooms/{}/send/m.room.message/".format(
+                NotifyMatrix.quote(room_id)
             )
 
             if image_url and self.version == MatrixVersion.V2:
@@ -1236,7 +1243,9 @@ class NotifyMatrix(NotifyBase):
 
                     # Post our content
                     postokay, _, _ = self._fetch(
-                        path, payload=image_payload, method="PUT"
+                        path + self._txn_id(image_key, per_message=True),
+                        payload=image_payload,
+                        method="PUT",
                     )
                     if not postokay:
                         # Mark our failure
@@ -1244,18 +1253,6 @@ class NotifyMatrix(NotifyBase):
                         continue
 
                     self.mark_delivered(image_key, per_message=True)
-
-                    # Advance the transaction ID so the next send is unique
-                    if self.access_token != self.password:
-                        self.transaction_id += 1
-                        self.store.set(
-                            "transaction_id",
-                            self.transaction_id,
-                            expires=self.default_cache_expiry_sec,
-                        )
-                        path = "/rooms/{}/send/m.room.message/{}".format(
-                            NotifyMatrix.quote(room_id), self.transaction_id
-                        )
 
             if attachments:
                 for attachment_no, attachment in enumerate(
@@ -1274,22 +1271,10 @@ class NotifyMatrix(NotifyBase):
 
                     # Post the attachment event
                     postokay, _, _ = self._fetch(
-                        path, payload=attachment, method="PUT"
+                        path + self._txn_id(attachment_key),
+                        payload=attachment,
+                        method="PUT",
                     )
-
-                    # Increment the transaction ID to avoid future messages
-                    # being recognized as retransmissions and ignored
-                    if self.access_token != self.password:
-                        self.transaction_id += 1
-                        self.store.set(
-                            "transaction_id",
-                            self.transaction_id,
-                            expires=self.default_cache_expiry_sec,
-                        )
-                        path = "/rooms/{}/send/m.room.message/{}".format(
-                            NotifyMatrix.quote(room_id),
-                            self.transaction_id,
-                        )
 
                     if not postokay:
                         # Mark our failure
@@ -1346,17 +1331,10 @@ class NotifyMatrix(NotifyBase):
             if not self.is_delivered(message_key):
                 # Post the visible message
                 postokay, _, _ = self._fetch(
-                    path, payload=payload, method="PUT"
+                    path + self._txn_id(message_key),
+                    payload=payload,
+                    method="PUT",
                 )
-
-                # Advance the transaction ID so Matrix accepts the next event
-                if self.access_token != self.password:
-                    self.transaction_id += 1
-                    self.store.set(
-                        "transaction_id",
-                        self.transaction_id,
-                        expires=self.default_cache_expiry_sec,
-                    )
 
                 if not postokay:
                     # Report the failed room
@@ -1472,63 +1450,12 @@ class NotifyMatrix(NotifyBase):
         if self.password:
             payload["password"] = self.password
 
-        # Reuse a previously assigned device ID when available so Matrix
-        # keeps this notifier on a stable device identity across runs.
-        if self.device_id:
-            payload["device_id"] = self.device_id
-        else:
-            payload["initial_device_display_name"] = self.app_id
-
         # Register
-        postokay, response, _ = self._fetch(
-            "/register", payload=payload, params=params
-        )
-        if not (postokay and isinstance(response, dict)):
-            # Failed to register
+        if not self._authenticate("/register", payload, params=params):
             return False
 
-        # Pull the response details
-        self.access_token = response.get("access_token")
-        self.user_id = response.get("user_id")
-        self.device_id = response.get("device_id")
-
-        # home_server may be absent in modern Matrix responses; derive
-        # from user_id when the server does not include it explicitly.
-        hs_from_response = response.get("home_server")
-        if hs_from_response:
-            self.home_server = hs_from_response
-        elif self.user_id and not self.home_server:
-            parts = self.user_id.split(":", 1)
-            if len(parts) == 2:
-                self.home_server = parts[1]
-
-        self.store.set(
-            "access_token",
-            self.access_token,
-            expires=self.default_cache_expiry_sec,
-        )
-        if self.home_server:
-            self.store.set(
-                "home_server",
-                self.home_server,
-                expires=self.default_cache_expiry_sec,
-            )
-        self.store.set(
-            "user_id", self.user_id, expires=self.default_cache_expiry_sec
-        )
-        if self.device_id:
-            self.store.set(
-                "device_id",
-                self.device_id,
-                expires=self.default_cache_expiry_sec,
-            )
-
-        if self.access_token is not None:
-            # Store our token into our store
-            self.logger.debug("Registered successfully with Matrix server.")
-            return True
-
-        return False
+        self.logger.debug("Registered successfully with Matrix server.")
+        return True
 
     def _login(self):
         """Acquires the matrix token required for making future requests.
@@ -1559,13 +1486,6 @@ class NotifyMatrix(NotifyBase):
                     "password": self.password,
                 }
 
-            # Reuse our last-known device ID when possible to avoid
-            # creating a brand-new Matrix device on every login.
-            if self.device_id:
-                payload["device_id"] = self.device_id
-            else:
-                payload["initial_device_display_name"] = self.app_id
-
         else:
             # It's not possible to register since we need these 2 values
             # to make the action possible.
@@ -1575,61 +1495,98 @@ class NotifyMatrix(NotifyBase):
             )
             return False
 
+        # Login
+        if not self._authenticate("/login", payload):
+            return False
+
+        self.logger.debug("Authenticated successfully with Matrix server.")
+        return True
+
+    def _authenticate(
+        self,
+        path: str,
+        payload: dict[str, Any],
+        params: Optional[dict[str, str]] = None,
+    ) -> bool:
+        """Login or register, and remember the token and device we're given.
+
+        Returns True once we have a token to send notifications with.
+        """
+        # Reuse our last-known device ID when possible to avoid creating a
+        # brand-new Matrix device every time.
+        if self.device_id:
+            payload["device_id"] = self.device_id
+        else:
+            payload["initial_device_display_name"] = self.app_id
+
         # Keep the password out of logs and redirected requests
         postokay, response, _ = self._fetch(
-            "/login",
+            path,
             payload=payload,
+            params=params,
             credentials=True,
             max_response_bytes=self.max_response_bytes,
         )
         if not (postokay and isinstance(response, dict)):
-            # Failed to login
+            # The server refused us; the reason was already logged
             return False
 
-        # Pull the response details
-        self.access_token = response.get("access_token")
-        self.user_id = response.get("user_id")
-        self.device_id = response.get("device_id")
-
-        # home_server was dropped from login responses in recent Matrix
-        # spec versions.  Only update if the server still returns it;
-        # otherwise derive it from user_id so room-alias resolution works.
-        hs_from_response = response.get("home_server")
-        if hs_from_response:
-            self.home_server = hs_from_response
-        elif self.user_id and not self.home_server:
-            parts = self.user_id.split(":", 1)
-            if len(parts) == 2:
-                self.home_server = parts[1]
-
-        if not self.access_token:
+        # Our token must be text to be of any use to us
+        access_token = response.get("access_token")
+        if not (isinstance(access_token, str) and access_token):
+            self.logger.warning(
+                "The Matrix server did not provide an access token."
+            )
             return False
 
-        self.logger.debug("Authenticated successfully with Matrix server.")
-
-        # Store our token into our store
+        # Keep our token for this and future notifications
+        self.access_token = access_token
         self.store.set(
             "access_token",
             self.access_token,
             expires=self.default_cache_expiry_sec,
         )
-        if self.home_server:
-            self.store.set(
-                "home_server",
-                self.home_server,
-                expires=self.default_cache_expiry_sec,
-            )
-        self.store.set(
-            "user_id", self.user_id, expires=self.default_cache_expiry_sec
-        )
-        if self.device_id:
-            self.store.set(
-                "device_id",
-                self.device_id,
-                expires=self.default_cache_expiry_sec,
-            )
 
+        # Keep who we're signed in as; this saves our token too
+        self._save_identity(response)
         return True
+
+    def _save_identity(self, response: dict[str, Any]) -> None:
+        """Remember who the server says we are.
+
+        - Reads the user, device and homeserver from a server reply.
+        - Anything missing (or that isn't text) leaves what we had alone.
+        - It's saved right away so other senders reuse the same login and
+          device instead of creating their own.
+        """
+        keys = ("user_id", "device_id", "home_server")
+        for key in keys:
+            value = response.get(key)
+            if isinstance(value, str) and value:
+                setattr(self, key, value)
+
+        # Newer servers no longer tell us our homeserver
+        self._resolve_home_server()
+
+        for key in keys:
+            value = getattr(self, key)
+            if value:
+                self.store.set(
+                    key, value, expires=self.default_cache_expiry_sec
+                )
+
+        # Save now instead of when we're no longer used
+        self.store.flush()
+
+    def _resolve_home_server(self) -> None:
+        """Get our homeserver from our user ID if we don't know it yet.
+
+        A user ID looks like ``@user:homeserver``.  Room aliases can't be
+        looked up without the homeserver.
+        """
+        if self.user_id and not self.home_server:
+            # Stays None when the user ID has no homeserver in it
+            self.home_server = self.user_id.partition(":")[2] or None
 
     def _whoami(self):
         """Resolve user_id, device_id, and home_server via GET /account/whoami.
@@ -1643,34 +1600,7 @@ class NotifyMatrix(NotifyBase):
         if not (ok and isinstance(response, dict)):
             return False
 
-        self.user_id = response.get("user_id") or self.user_id
-        self.device_id = response.get("device_id") or self.device_id
-
-        # Extract home_server from user_id (@localpart:homeserver) so that
-        # DM targets without an explicit homeserver resolve correctly.
-        if self.user_id and not self.home_server:
-            parts = self.user_id.split(":", 1)
-            if len(parts) == 2:
-                self.home_server = parts[1]
-
-        if self.user_id:
-            self.store.set(
-                "user_id",
-                self.user_id,
-                expires=self.default_cache_expiry_sec,
-            )
-        if self.device_id:
-            self.store.set(
-                "device_id",
-                self.device_id,
-                expires=self.default_cache_expiry_sec,
-            )
-        if self.home_server:
-            self.store.set(
-                "home_server",
-                self.home_server,
-                expires=self.default_cache_expiry_sec,
-            )
+        self._save_identity(response)
         return True
 
     def _logout(self):
@@ -1684,7 +1614,11 @@ class NotifyMatrix(NotifyBase):
         payload = {}
 
         # Expire our token
-        postokay, response, _ = self._fetch("/logout", payload=payload)
+        postokay, response, _ = self._fetch(
+            "/logout",
+            payload=payload,
+            max_retry_wait=self.logout_retry_wait_sec,
+        )
         if not postokay and response.get("errcode") != "M_UNKNOWN_TOKEN":
             # If we get here, the token was declared as having already
             # been expired.  The response looks like this:
@@ -1713,7 +1647,6 @@ class NotifyMatrix(NotifyBase):
             "access_token",
             "home_server",
             "user_id",
-            "transaction_id",
             "device_id",
             "e2ee_keys_uploaded",
         )
@@ -2051,6 +1984,27 @@ class NotifyMatrix(NotifyBase):
 
         return content[:2000]
 
+    def _txn_id(self, key: Any = None, per_message: bool = False) -> str:
+        """Return the transaction ID for one event of this notification.
+
+        - Each event gets its own random ID.
+        - A retry of the same notification gets the same ID back for the
+          same ``key``, so Matrix sees a resend and never posts it twice.
+        - Without a ``key``, a new ID is returned every time.
+        """
+        # A random ID for a request no retry needs to match
+        if key is None:
+            return uuid.uuid4().hex
+
+        # Reuse the ID an earlier attempt of this notification sent
+        txn_id = self.recall(("txn", key), per_message=per_message)
+        if txn_id is None:
+            # First attempt; keep the new ID in case a retry follows
+            txn_id = uuid.uuid4().hex
+            self.remember(("txn", key), txn_id, per_message=per_message)
+
+        return txn_id
+
     def _fetch(
         self,
         path,
@@ -2113,7 +2067,7 @@ class NotifyMatrix(NotifyBase):
                 url += MATRIX_V2_MEDIA_PATH + path
 
             params.update({"filename": attachment.name})
-            with open(attachment.path, "rb") as fp:
+            with attachment.open() as fp:
                 payload = fp.read()
 
             # Update our content type
@@ -2150,7 +2104,8 @@ class NotifyMatrix(NotifyBase):
             else None
         )
 
-        while retries > 0:
+        # Every path below returns, except for the one that tries again
+        while True:
             # Decrement our throttle retry count
             retries -= 1
 
@@ -2223,16 +2178,30 @@ class NotifyMatrix(NotifyBase):
                 response = loads(content)
 
                 if r.status_code == requests.codes.too_many_requests:
-                    wait_ms = self.default_wait_ms
-                    try:
-                        wait_ms = response["retry_after_ms"]
+                    # The wait is at the top level, or inside of the error.
+                    # The error is usually just text though.
+                    error = response.get("error")
+                    wait_ms = response.get(
+                        "retry_after_ms",
+                        error.get("retry_after_ms")
+                        if isinstance(error, dict)
+                        else None,
+                    )
 
-                    except KeyError:
-                        try:
-                            errordata = response["error"]
-                            wait_ms = errordata["retry_after_ms"]
-                        except KeyError:
-                            pass
+                    # Use our default when no wait we can use was given.
+                    # - True and False count as numbers in Python, so they
+                    #   are ruled out separately.
+                    # - "not >= 0" catches NaN (not a number) as well as
+                    #   anything negative.
+                    if (
+                        isinstance(wait_ms, bool)
+                        or not isinstance(wait_ms, (int, float))
+                        or not wait_ms >= 0
+                    ):
+                        wait_ms = self.default_wait_ms
+
+                    # Never let the server tie us up for too long
+                    wait_ms = min(wait_ms, self.max_wait_ms)
 
                     if retry_deadline is not None:
                         # Subtract earlier waits from the shared budget.
@@ -2253,8 +2222,13 @@ class NotifyMatrix(NotifyBase):
                     )
                     self.logger.debug(
                         "Response Details:\r\n%r",
-                        (content or b"")[:2000],
+                        self._loggable_content(content, credentials),
                     )
+
+                    if retries <= 0:
+                        # That was our last attempt, so there is nothing left
+                        # to wait for
+                        return (False, {}, status_code)
 
                     # Throttle for specified wait
                     self.throttle(wait=wait_ms / 1000)
@@ -2333,9 +2307,6 @@ class NotifyMatrix(NotifyBase):
 
             return (True, response, status_code)
 
-        # If we get here, we ran out of retries
-        return (False, {}, status_code)
-
     # ---------------------------------------------------------------
     # E2EE helpers
     # ---------------------------------------------------------------
@@ -2410,23 +2381,36 @@ class NotifyMatrix(NotifyBase):
         the current server identity has not received them. Returns a boolean.
         """
         if self._e2ee_account is None:
-            # Prefer a saved identity so Matrix sees the same device again.
-            acct_data = self.store.get("e2ee_account")
-            if acct_data:
-                try:
-                    self._e2ee_account = MatrixOlmAccount.from_dict(acct_data)
-                except Exception:
-                    # Invalid saved keys are replaced during normal setup.
-                    self._e2ee_account = None
+            # Other senders may share this device.  The lock makes sure only
+            # one of them creates its keys, and the rest pick up the ones it
+            # saved.  We carry on even when the lock can't be had, since
+            # stopping here would send the message unencrypted.
+            with self.store.lock():
+                # Prefer a saved identity so Matrix sees the same device again.
+                acct_data = self.store.get("e2ee_account")
+                if acct_data:
+                    try:
+                        self._e2ee_account = MatrixOlmAccount.from_dict(
+                            acct_data
+                        )
+                    except Exception as e:
+                        # The saved keys are damaged; they're replaced below.
+                        self.logger.debug(
+                            "Matrix E2EE: replacing the saved device keys "
+                            "(%s).",
+                            type(e).__name__,
+                        )
 
-            if self._e2ee_account is None:
-                # First use or invalid storage requires a fresh local identity.
-                self._e2ee_account = MatrixOlmAccount()
-                self.store.set(
-                    "e2ee_account",
-                    self._e2ee_account.to_dict(),
-                    expires=self.default_cache_expiry_sec,
-                )
+                if self._e2ee_account is None:
+                    # First use or invalid storage requires a fresh local
+                    # identity.  It is saved as the lock is let go, so it is
+                    # shared even when the upload below fails.
+                    self._e2ee_account = MatrixOlmAccount()
+                    self.store.set(
+                        "e2ee_account",
+                        self._e2ee_account.to_dict(),
+                        expires=self.default_cache_expiry_sec,
+                    )
 
         # Discard upload state when the server device or local account changes.
         if self.store.get("e2ee_device_binding") != self._e2ee_binding_key():
@@ -2482,6 +2466,9 @@ class NotifyMatrix(NotifyBase):
             expires=self.default_cache_expiry_sec,
         )
 
+        # Save now so other senders do not upload the same keys again
+        self.store.flush()
+
         self.logger.debug(
             "Matrix E2EE: device keys uploaded for %s / %s.",
             self.user_id,
@@ -2489,7 +2476,7 @@ class NotifyMatrix(NotifyBase):
         )
         return True
 
-    def _e2ee_get_megolm(self, room_id):
+    def _e2ee_get_megolm(self, room_id: str) -> MatrixMegOlmSession:
         """Return the current outbound MegOLM session for *room_id*.
 
         Creates a new session when none exists or when the existing one
@@ -2497,36 +2484,194 @@ class NotifyMatrix(NotifyBase):
         ``e2ee_key_shared_*`` flag so the new session key is re-shared.
         """
         store_key = "e2ee_megolm_{}".format(room_id)
-        session_data = self.store.get(store_key)
 
-        if session_data:
-            try:
-                session = MatrixMegOlmSession.from_dict(session_data)
-                if not session.should_rotate():
-                    return session
-            except Exception:
-                # Cached session is unreadable or from an older incompatible
-                # format; force creation of a fresh one below.
-                pass
+        # Other senders on this login may share the session.  The lock
+        # makes sure only one of them creates (or rotates) it, and the rest
+        # pick up the one it saved.
+        with self.store.lock():
+            session_data = self.store.get(store_key)
 
-        # New or rotated session
-        session = MatrixMegOlmSession()
-        self.store.set(
-            store_key,
-            session.to_dict(),
-            expires=self.default_cache_expiry_sec,
+            if session_data:
+                try:
+                    session = MatrixMegOlmSession.from_dict(session_data)
+                    if not session.should_rotate():
+                        return session
+                except Exception as e:
+                    # Cached session is unreadable or from an older
+                    # incompatible format; force creation of a fresh one
+                    # below.
+                    self.logger.debug(
+                        "Matrix E2EE: replacing the saved MegOLM session for "
+                        "%s (%s).",
+                        room_id,
+                        type(e).__name__,
+                    )
+
+            # New or rotated session
+            session = MatrixMegOlmSession()
+            self.store.set(
+                store_key,
+                session.to_dict(),
+                expires=self.default_cache_expiry_sec,
+            )
+            # Clear key-shared flag so we share the new session key
+            self.store.clear("e2ee_key_shared_{}".format(room_id))
+            return session
+
+    def _e2ee_save_megolm(
+        self, room_id: str, session: MatrixMegOlmSession
+    ) -> bool:
+        """Persist the updated MegOLM session state.
+
+        Returns True only once it is saved for every other sender to see.
+        """
+        # Save straight away rather than when the lock is let go, so we
+        # know it worked
+        return bool(
+            self.store.set(
+                "e2ee_megolm_{}".format(room_id),
+                session.to_dict(),
+                expires=self.default_cache_expiry_sec,
+            )
+            and self.store.flush()
         )
-        # Clear key-shared flag so we share the new session key
-        self.store.clear("e2ee_key_shared_{}".format(room_id))
-        return session
 
-    def _e2ee_save_megolm(self, room_id, session):
-        """Persist the updated MegOLM session state."""
-        self.store.set(
-            "e2ee_megolm_{}".format(room_id),
-            session.to_dict(),
-            expires=self.default_cache_expiry_sec,
+    def _e2ee_encrypt(
+        self,
+        room_id: str,
+        session: MatrixMegOlmSession,
+        inner_event: dict[str, Any],
+    ) -> Optional[tuple[MatrixMegOlmSession, str]]:
+        """Encrypt *inner_event* with the room's MegOLM session.
+
+        Every MegOLM message needs its own message index.  Reusing one
+        weakens the encryption, and room members can't decrypt the second
+        message.  Other senders on this login (such as several Apprise API
+        workers) may have used *session* since we loaded it:
+
+        - We hold the store's lock while we reload the session, take the
+          next index and save it back, so nobody else can take it too.
+        - The message only uses that index once the save worked.  Otherwise
+          the next sender (or our next run) would start from the same one.
+        - We only carry on from the saved copy, so an index never goes
+          back.  If another sender switched to a newer session that the
+          room already has the key for, we switch to it as well.
+        - When the lock or the save fails (such as on a network share or
+          a read-only folder), or the saved session is gone or can't be
+          used, a session of our own is used instead.  It costs a few more
+          requests, but the message still goes out.
+
+        Returns ``(session, ciphertext)``; build the event from the session
+        returned, since it may not be the one passed in.  Returns None when
+        our own session's key could not be shared with the room.
+        """
+        store_key = "e2ee_megolm_{}".format(room_id)
+
+        with self.store.lock() as locked:
+            if locked:
+                # Reload it, in case another sender saved a newer copy
+                session_data = self.store.get(store_key)
+                try:
+                    current = (
+                        MatrixMegOlmSession.from_dict(session_data)
+                        if session_data
+                        else None
+                    )
+
+                except Exception as e:
+                    # Unreadable or an older format, so it can't be carried
+                    # on from
+                    self.logger.debug(
+                        "Matrix E2EE: ignoring the saved MegOLM session for "
+                        "%s (%s).",
+                        room_id,
+                        type(e).__name__,
+                    )
+                    current = None
+
+                if current is None:
+                    # Removed, expired or unreadable since we loaded ours.
+                    # Others may have moved past our copy meanwhile, so it
+                    # is not safe to carry on from it.
+                    session = None
+
+                elif current.session_id == session.session_id:
+                    if current._counter > session._counter:
+                        # Another sender used it since; pick up where they
+                        # left off
+                        session = current
+
+                elif (
+                    self.store.get("e2ee_key_shared_{}".format(room_id))
+                    == current.session_id
+                ):
+                    # Another sender switched to a newer session the room
+                    # already has the key for, so use it too
+                    session = current
+
+                else:
+                    # Another sender switched to a newer session the room
+                    # may not have the key for yet.  Others may have used
+                    # ours further before they switched, so neither is safe.
+                    session = None
+
+                if session is not None:
+                    # Take the next index
+                    ciphertext = session.encrypt(inner_event)
+
+                    # Keep it, so the next sender carries on past it
+                    if self._e2ee_save_megolm(room_id, session):
+                        return session, ciphertext
+
+                    # Our unsaved copy would otherwise be saved later, over
+                    # a newer one other senders carried on with.  Drop it,
+                    # so the next send starts a new session instead.
+                    self.store.clear(store_key)
+
+        # Any storage trouble was logged already.  A session of our own
+        # keeps every index unique whatever the reason.
+        self.logger.debug(
+            "Matrix E2EE: using a MegOLM session of our own for %s, since "
+            "the shared one could not be used safely.",
+            room_id,
         )
+        return self._e2ee_encrypt_own(room_id, inner_event)
+
+    def _e2ee_encrypt_own(
+        self, room_id: str, inner_event: dict[str, Any]
+    ) -> Optional[tuple[MatrixMegOlmSession, str]]:
+        """Encrypt *inner_event* with a MegOLM session only we know about.
+
+        - It's made (and its key shared with the room) on first use, and
+          again whenever it's due to rotate.
+        - It's kept in memory only, so no other sender can take its next
+          index.  A forked child starts its own, since its parent (or
+          another child) may carry on from the same index.
+        - Returns ``(session, ciphertext)``, or None when its key could not
+          be shared with the room (the reason was logged).
+        """
+        own = self._e2ee_own
+        if own[0] != os.getpid():
+            # We're a forked copy.  The lock may have been held when we
+            # forked, so we start over with a new one as well.  If two
+            # threads do this at once, each uses its own, which is still
+            # safe.
+            own = (os.getpid(), threading.Lock(), {})
+            self._e2ee_own = own
+
+        _, lock, sessions = own
+        with lock:
+            session = sessions.get(room_id)
+            if session is None or session.should_rotate():
+                # Start a new one, and give the room its key first
+                session = MatrixMegOlmSession()
+                if not self._e2ee_share_room_key(room_id, session):
+                    return None
+
+                sessions[room_id] = session
+
+            # Take our next index
+            return session, session.encrypt(inner_event)
 
     def _e2ee_room_members(self, room_id):
         """Query device keys for all joined members of *room_id*.
@@ -2863,19 +3008,18 @@ class NotifyMatrix(NotifyBase):
             )
             return True
 
-        if self.access_token != self.password:
-            self.transaction_id += 1
-            self.store.set(
-                "transaction_id",
-                self.transaction_id,
-                expires=self.default_cache_expiry_sec,
-            )
-        path = "/sendToDevice/m.room.encrypted/{}".format(self.transaction_id)
+        # This share gets its own ID, separate from the room messages,
+        # since Conduit and its forks refuse one used on another endpoint.
+        # A retry of this share for the same session sends the same ID.
+        # Keep it for the log entry below.
+        txn_id = self._txn_id(("share", room_id, session.session_id))
+        path = "/sendToDevice/m.room.encrypted/{}".format(txn_id)
         postokay, _, _ = self._fetch(
             path,
             payload={"messages": to_device_msgs},
             method="PUT",
         )
+
         if not postokay:
             self.logger.warning(
                 "Matrix E2EE: failed to deliver room key to devices in %s.",
@@ -2888,7 +3032,7 @@ class NotifyMatrix(NotifyBase):
             "(txnId=%s).",
             built_count,
             room_id,
-            self.transaction_id,
+            txn_id,
         )
         return True
 
@@ -2900,11 +3044,14 @@ class NotifyMatrix(NotifyBase):
         notify_type,
         body_format=None,
         body_passthrough=None,
+        txn_key: Any = None,
     ):
         """Encrypt and send one message to *room_id* via MegOLM.
 
         Shares the MegOLM session key with room members when the
         session is new or has just been rotated.
+        ``txn_key`` lets a retry resend the event with the same
+        transaction ID.
         Returns ``True`` on success, ``False`` on failure.
         """
         session = self._e2ee_get_megolm(room_id)
@@ -2994,8 +3141,13 @@ class NotifyMatrix(NotifyBase):
             "room_id": room_id,
         }
 
-        ciphertext = session.encrypt(inner_event)
-        self._e2ee_save_megolm(room_id, session)
+        # Encrypt it using a fresh message index
+        encrypted = self._e2ee_encrypt(room_id, session, inner_event)
+        if encrypted is None:
+            # The room never got a key to read it with; logged already
+            return False
+
+        session, ciphertext = encrypted
 
         self.logger.trace(
             "Matrix E2EE: MegOLM ciphertext produced for room %s "
@@ -3006,8 +3158,9 @@ class NotifyMatrix(NotifyBase):
             session._counter - 1,
         )
 
+        # This event's own transaction ID; a retry reuses it
         path = "/rooms/{}/send/m.room.encrypted/{}".format(
-            NotifyMatrix.quote(room_id), self.transaction_id
+            NotifyMatrix.quote(room_id), self._txn_id(txn_key)
         )
         encrypted_payload = {
             "algorithm": "m.megolm.v1.aes-sha2",
@@ -3041,17 +3194,11 @@ class NotifyMatrix(NotifyBase):
             path, payload=encrypted_payload, method="PUT"
         )
 
-        if self.access_token != self.password:
-            self.transaction_id += 1
-            self.store.set(
-                "transaction_id",
-                self.transaction_id,
-                expires=self.default_cache_expiry_sec,
-            )
-
         return postokay
 
-    def _e2ee_send_attachment(self, attachment, room_id, session):
+    def _e2ee_send_attachment(
+        self, attachment, room_id, session, txn_key: Any = None
+    ):
         """Encrypt *attachment* and deliver it to *room_id* via MegOLM.
 
         Steps:
@@ -3061,11 +3208,14 @@ class NotifyMatrix(NotifyBase):
            carries the EncryptedFile metadata (key + iv + sha256).
         4. Encrypt the inner event with MegOLM and PUT to the room.
 
+        ``txn_key`` lets a retry resend the event with the same
+        transaction ID.
+
         Returns ``True`` on success, ``False`` on any failure.
         """
         # Read file bytes
         try:
-            with open(attachment.path, "rb") as fh:
+            with attachment.open() as fh:
                 file_data = fh.read()
         except OSError as e:
             self.logger.warning(
@@ -3130,10 +3280,8 @@ class NotifyMatrix(NotifyBase):
             self.logger.debug(f"Socket Exception: {e!s}")
             return False
 
-        try:
-            upload_resp = loads(r.content)
-        except Exception:
-            upload_resp = {}
+        # Extract JSON Payload
+        upload_resp = requests_json_payload(r)
 
         self.logger.debug(
             "Matrix E2EE: upload response HTTP %d body=%r.",
@@ -3177,12 +3325,17 @@ class NotifyMatrix(NotifyBase):
             "room_id": room_id,
         }
 
-        # Encrypt with MegOLM and send
-        ciphertext_event = session.encrypt(inner_event)
-        self._e2ee_save_megolm(room_id, session)
+        # Encrypt it with MegOLM using a fresh message index
+        encrypted = self._e2ee_encrypt(room_id, session, inner_event)
+        if encrypted is None:
+            # The room never got a key to read it with; logged already
+            return False
 
+        session, ciphertext_event = encrypted
+
+        # This event's own transaction ID; a retry reuses it
         path = "/rooms/{}/send/m.room.encrypted/{}".format(
-            NotifyMatrix.quote(room_id), self.transaction_id
+            NotifyMatrix.quote(room_id), self._txn_id(txn_key)
         )
         encrypted_payload = {
             "algorithm": "m.megolm.v1.aes-sha2",
@@ -3194,13 +3347,6 @@ class NotifyMatrix(NotifyBase):
         postokay, _, _ = self._fetch(
             path, payload=encrypted_payload, method="PUT"
         )
-        if self.access_token != self.password:
-            self.transaction_id += 1
-            self.store.set(
-                "transaction_id",
-                self.transaction_id,
-                expires=self.default_cache_expiry_sec,
-            )
         return postokay
 
     def _dm_room_find_or_create(self, user):
@@ -3417,49 +3563,28 @@ class NotifyMatrix(NotifyBase):
         if self.autoverify:
             params["autoverify"] = "yes"
 
-        # Extend our parameters
-        params.update(self.url_parameters(privacy=privacy, *args, **kwargs))
+        # Determine Authentication
+        user, password, host = self.user, self.password, self.host
+        if self.mode == MatrixWebhookMode.T2BOT:
+            # The user is the display name of the message; the token is our
+            # hostname
+            password = None
+            host = self.pprint(self.access_token, privacy, quote=False)
 
-        auth = ""
-        if self.mode != MatrixWebhookMode.T2BOT:
-            # Determine Authentication
-            if self.user and self.password:
-                auth = "{user}:{password}@".format(
-                    user=NotifyMatrix.quote(self.user, safe=""),
-                    password=self.pprint(
-                        self.password,
-                        privacy,
-                        mode=PrivacyMode.Secret,
-                        safe="",
-                    ),
-                )
+        elif password and not user:
+            # Access token provided on its own
+            user = self.pprint(password, privacy, quote=False)
+            password = None
 
-            elif self.password:
-                # Access token provided on its own
-                auth = "{token}@".format(
-                    token=self.pprint(self.password, privacy, safe=""),
-                )
-
-            elif self.user:
-                auth = "{user}@".format(
-                    user=NotifyMatrix.quote(self.user, safe=""),
-                )
-
-        return "{schema}://{auth}{hostname}{port}/{rooms}?{params}".format(
-            schema=(self.secure_protocol if self.secure else self.protocol),
-            auth=auth,
-            hostname=(
-                NotifyMatrix.quote(self.host, safe="")
-                if self.mode != MatrixWebhookMode.T2BOT
-                else self.pprint(self.access_token, privacy, safe="")
-            ),
-            port=("" if not self.port else f":{self.port}"),
-            # Each room and user is quoted as one path segment, so a name
-            # such as team/red is not read back as team and red
-            rooms="/".join(
-                NotifyMatrix.quote(x, safe="") for x in self.rooms + self.users
-            ),
-            params=NotifyMatrix.urlencode(params),
+        # Return our constructed URL
+        return self.construct_url(
+            user=user,
+            password=password,
+            host=host,
+            port=self.port,
+            targets=self.rooms + self.users,
+            params=params,
+            privacy=privacy,
         )
 
     def __len__(self):
@@ -3486,7 +3611,7 @@ class NotifyMatrix(NotifyBase):
         # Support the 'to' variable so that we can support rooms this
         # way too.  The 'to' makes it easier to use yaml configuration
         if "to" in results["qsd"] and len(results["qsd"]["to"]):
-            results["targets"] += NotifyMatrix.parse_list(results["qsd"]["to"])
+            results["targets"] += parse_list(results["qsd"]["to"])
 
         # Boolean to include an image or not
         results["include_image"] = parse_bool(
@@ -3513,9 +3638,7 @@ class NotifyMatrix(NotifyBase):
         )
 
         if "path" in results["qsd"]:
-            results["webhook_path"] = NotifyMatrix.unquote(
-                results["qsd"]["path"]
-            )
+            results["webhook_path"] = results["qsd"]["path"]
 
         # E2EE flag
         if "e2ee" in results["qsd"]:
@@ -3543,8 +3666,8 @@ class NotifyMatrix(NotifyBase):
             results["mode"]
             and results["mode"].lower() == MatrixWebhookMode.T2BOT
         ):
-            # unquote our hostname and pass it in as the password/token
-            results["password"] = NotifyMatrix.unquote(results["host"])
+            # pass our hostname in as the password/token
+            results["password"] = results["host"]
 
             # t2bot has no host of our own; reporting one would read the
             # webhook token twice
@@ -3552,13 +3675,11 @@ class NotifyMatrix(NotifyBase):
 
         # Support the message type keyword
         if "msgtype" in results["qsd"] and len(results["qsd"]["msgtype"]):
-            results["msgtype"] = NotifyMatrix.unquote(
-                results["qsd"]["msgtype"]
-            )
+            results["msgtype"] = results["qsd"]["msgtype"]
 
         # Support the use of the token= keyword
         if "token" in results["qsd"] and len(results["qsd"]["token"]):
-            results["password"] = NotifyMatrix.unquote(results["qsd"]["token"])
+            results["password"] = results["qsd"]["token"]
 
         elif not results["password"] and results["user"]:
             # swap
@@ -3567,12 +3688,10 @@ class NotifyMatrix(NotifyBase):
 
         # Support the use of the version= or v= keyword
         if "version" in results["qsd"] and len(results["qsd"]["version"]):
-            results["version"] = NotifyMatrix.unquote(
-                results["qsd"]["version"]
-            )
+            results["version"] = results["qsd"]["version"]
 
         elif "v" in results["qsd"] and len(results["qsd"]["v"]):
-            results["version"] = NotifyMatrix.unquote(results["qsd"]["v"])
+            results["version"] = results["qsd"]["v"]
 
         return results
 

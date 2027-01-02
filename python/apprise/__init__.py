@@ -29,7 +29,7 @@ __title__ = "Apprise"
 __description__: str = (
     "Push Notifications that work with just about every platform!"
 )
-__version__ = "2.4.0"
+__version__ = "2.5.0"
 __author__ = "Chris Caron"
 __email__ = "lead2gold@gmail.com"
 __license__ = "BSD 2-Clause"
@@ -44,7 +44,6 @@ from .asset import AppriseAsset
 from .attachment.base import AttachBase
 from .common import (
     CONFIG_FORMATS,
-    CONTENT_INCLUDE_MODES,
     CONTENT_LOCATIONS,
     NOTIFY_FORMATS,
     NOTIFY_IMAGE_SIZES,
@@ -53,7 +52,6 @@ from .common import (
     PERSISTENT_STORE_MODES,
     PERSISTENT_STORE_STATES,
     ConfigFormat,
-    ContentIncludeMode,
     ContentLocation,
     NotifyFormat,
     NotifyImageSize,
@@ -86,7 +84,6 @@ logging.getLogger(__name__).addHandler(logging.NullHandler())
 
 __all__ = [
     "CONFIG_FORMATS",
-    "CONTENT_INCLUDE_MODES",
     "CONTENT_LOCATIONS",
     "LOGGER_NAME",
     "NOTIFY_FORMATS",
@@ -109,7 +106,6 @@ __all__ = [
     "ConfigBase",
     "ConfigFormat",
     "ConfigurationManager",
-    "ContentIncludeMode",
     "ContentLocation",
     "LogCapture",
     # Managers
