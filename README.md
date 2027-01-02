@@ -380,9 +380,9 @@ for a build that isn't on PyPI).
 
 ## Updates
 
-Fluidd or Mainsail, Software Updates: **diehard-pushraker**. Kiln OS:
-`RESTART` Klipper after an update. Zmod: reboot. FLSUN T1: the service
-syncs by itself.
+Fluidd or Mainsail, Software Updates: **diehard-pushraker**. Kiln OS
+and Zmod: reboot after an update. A Klipper `RESTART` isn't enough: the old
+pushraker stays loaded in Moonraker. FLSUN T1: the service syncs by itself.
 
 ## Moving from the old plugins
 

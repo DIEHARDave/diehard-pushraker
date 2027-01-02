@@ -112,8 +112,10 @@ jobs:
           \`\`\`sh
           cd /data/ad5x/plugins/diehard-pushraker
           su -s /bin/sh klipper -c "git fetch origin ${branch} && git checkout ${branch} && python3 -m compileall -q python moonraker extras >/dev/null"
-          wget -qO- --post-data= http://127.0.0.1:7125/server/restart
+          /etc/init.d/S62moonraker restart
           \`\`\`
+
+          Restart it that way, not with Moonraker's \`/server/restart\`: that keeps the old Python packages loaded.
 
           Then check that Send Test works at \`http://<printer-ip>:82/notifications/\` and that the Discord card looks right. Afterwards, \`su -s /bin/sh klipper -c "git checkout main"\` puts the printer back on the update manager's branch. On Zmod and the T1 the same fetch and checkout work in the plugin's folder (\`/opt/config/mod_data/plugins/diehard-pushraker\` in Zmod's chroot, \`~/diehard-pushraker\` as pi, then \`sudo platform/flsun/sync.sh\`). After merging, bump \`plugin.json\`'s version and tag a release.
 
