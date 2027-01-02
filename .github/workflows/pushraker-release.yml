@@ -107,7 +107,7 @@ jobs:
           Packages now in \`python/\`:
           ${packages}
 
-          **Before merging**, try it on a printer. Merging ships it to every printer through the update manager. On Kiln OS (over SSH as root):
+          **Before merging**, try it on a printer. Merging alone ships nothing: printers get it through the update manager once a release is tagged. On Kiln OS (over SSH as root):
 
           \`\`\`sh
           cd /data/ad5x/plugins/diehard-pushraker
